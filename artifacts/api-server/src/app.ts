@@ -9,6 +9,7 @@ import eventsRouter from "./routes/events";
 import adminRouter from "./routes/admin";
 import eventCategoriesRouter from "./routes/eventCategories";
 import paymentsRouter from "./routes/payments";
+import couponsRouter from "./routes/coupons";
 
 const app: Express = express();
 
@@ -39,6 +40,7 @@ app.use("/api/partner-applications", partnerApplicationsRouter);
 app.use("/api/uploads", uploadsRouter);
 app.use("/api/events", eventsRouter);
 app.use("/api/event-categories", eventCategoriesRouter);
+app.use("/api/coupons", couponsRouter);
 app.use("/api/payments", paymentsRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api", router);

@@ -16,6 +16,7 @@ export const eventBookingsTable = pgTable("event_bookings", {
   companionOption: text("companion_option"),
   performerCount: integer("performer_count").notNull().default(0),
   audienceCount: integer("audience_count").notNull().default(0),
+  attendedBefore: text("attended_before"),
   amount: integer("amount").notNull(), // Total amount in INR
   currency: text("currency").notNull().default("INR"),
   discountAmount: integer("discount_amount").notNull().default(0),

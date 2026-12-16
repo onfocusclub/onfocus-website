@@ -98,6 +98,14 @@ export function EventDetails() {
   // Discount Offer Code
   const [couponCode, setCouponCode] = useState("");
   const [couponApplied, setCouponApplied] = useState(false);
+  const [appliedCouponDetails, setAppliedCouponDetails] = useState<{
+    code: string;
+    discountType: string;
+    discountValue: number;
+    maxDiscountAmount?: number | null;
+    minOrderAmount?: number;
+  } | null>(null);
+  const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
   const [couponError, setCouponError] = useState("");
 
   // Ticket Pass details
@@ -160,21 +168,74 @@ export function EventDetails() {
       ? performerRate + audienceCount * audienceRate
       : audienceCount * audienceRate;
 
-  const discountAmount = couponApplied ? Math.round(subtotal * 0.1) : 0;
+  const discountAmount = (() => {
+    if (!couponApplied || !appliedCouponDetails) return 0;
+    const minOrder = appliedCouponDetails.minOrderAmount || 0;
+    if (subtotal < minOrder) return 0;
+    let d = 0;
+    if (appliedCouponDetails.discountType === "percentage") {
+      d = Math.round((subtotal * appliedCouponDetails.discountValue) / 100);
+      if (appliedCouponDetails.maxDiscountAmount && appliedCouponDetails.maxDiscountAmount > 0) {
+        d = Math.min(d, appliedCouponDetails.maxDiscountAmount);
+      }
+    } else {
+      d = appliedCouponDetails.discountValue;
+    }
+    return Math.min(subtotal, Math.max(0, d));
+  })();
   const convenienceFee = 0; // Free on OnFocus
   const grandTotal = Math.max(0, subtotal - discountAmount + convenienceFee);
 
-  const handleApplyCoupon = () => {
-    if (couponCode.trim().toUpperCase() === "ONFOCUS10" || couponCode.trim().toUpperCase() === "FOCUS") {
+  const handleApplyCoupon = async () => {
+    const clean = couponCode.trim().toUpperCase();
+    if (!clean) return;
+    setIsApplyingCoupon(true);
+    setCouponError("");
+
+    try {
+      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const res = await fetch(`${API_BASE}/api/coupons/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: clean,
+          ticketType: chosenCategory,
+          eventId: event.id || event.slug,
+          subtotal,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.valid) {
+        setCouponApplied(false);
+        setAppliedCouponDetails(null);
+        setCouponError(data.error || "Invalid or inapplicable coupon code.");
+        return;
+      }
+
+      setCouponCode(data.coupon.code);
+      setAppliedCouponDetails(data.coupon);
       setCouponApplied(true);
       setCouponError("");
-    } else {
-      setCouponError("Invalid coupon code. Try 'ONFOCUS10' for 10% off.");
+    } catch {
+      setCouponError("Unable to verify coupon right now. Please try again.");
+    } finally {
+      setIsApplyingCoupon(false);
     }
+  };
+
+  const handleRemoveCoupon = () => {
+    setCouponCode("");
+    setCouponApplied(false);
+    setAppliedCouponDetails(null);
+    setCouponError("");
   };
 
   const handleSelectCategory = (category: CategoryType) => {
     setChosenCategory(category);
+    setCouponCode("");
+    setCouponApplied(false);
+    setAppliedCouponDetails(null);
+    setCouponError("");
     if (category === "Audience" && audienceCount === 0) {
       setAudienceCount(1);
     }
@@ -231,13 +292,15 @@ export function EventDetails() {
           customerEmail: email,
           customerPhone: phone,
           city,
-          performanceType,
+          performanceType: chosenCategory === "Performer" ? performanceType : "",
           companionOption,
           performerCount: chosenCategory === "Performer" ? 1 : 0,
           audienceCount,
+          attendedBefore,
+          subtotal,
           amount: grandTotal,
           discountAmount,
-          couponCode: couponApplied ? couponCode : undefined,
+          couponCode: couponApplied && appliedCouponDetails ? appliedCouponDetails.code : undefined,
         }),
       });
 
@@ -621,7 +684,7 @@ export function EventDetails() {
               <span className="text-xs uppercase font-bold tracking-widest text-muted-foreground block mb-1">
                 Registering As
               </span>
-              <span className="text-base font-extrabold text-foreground px-4 py-1 rounded-full bg-foreground text-background inline-block">
+              <span className="text-base font-extrabold px-4 py-1 rounded-full bg-foreground text-background inline-block">
                 {chosenCategory}
               </span>
             </div>
@@ -730,7 +793,7 @@ export function EventDetails() {
                   {["No, I'm coming alone.", "Yes, +1", "Yes, +2", "More than +2"].map((opt) => (
                     <label
                       key={opt}
-                      className={`flex items-center gap-2.5 p-3 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${companionOption === opt
+                      className={`flex items-center gap-1.5 pl-2 pr-2 py-2.5 sm:gap-2 sm:pl-2.5 sm:pr-3 sm:py-3 rounded-xl border text-[11px] sm:text-xs font-medium cursor-pointer transition-colors ${companionOption === opt
                         ? "border-foreground bg-muted/50 font-bold"
                         : "border-border/60 hover:bg-muted/30"
                         }`}
@@ -749,9 +812,9 @@ export function EventDetails() {
                             else setAudienceCount(1);
                           }
                         }}
-                        className="accent-foreground"
+                        className="accent-foreground shrink-0"
                       />
-                      <span className="truncate">{opt}</span>
+                      <span className="leading-tight">{opt}</span>
                     </label>
                   ))}
                 </div>
@@ -943,9 +1006,15 @@ export function EventDetails() {
                   <span className="font-semibold text-emerald-600">₹0 (Free)</span>
                 </div>
 
-                {couponApplied && (
+                {couponApplied && discountAmount > 0 && (
                   <div className="flex items-center justify-between pt-3 text-xs text-emerald-600">
-                    <span>Discount (10% OFF)</span>
+                    <span>
+                      Discount ({appliedCouponDetails?.code}
+                      {appliedCouponDetails?.discountType === "percentage"
+                        ? ` · ${appliedCouponDetails.discountValue}% OFF`
+                        : ""}
+                      )
+                    </span>
                     <span className="font-semibold">-₹{discountAmount}</span>
                   </div>
                 )}
@@ -967,25 +1036,43 @@ export function EventDetails() {
 
                 <div className="flex items-center gap-2">
                   <Input
-                    placeholder="ONFOCUS10"
+                    placeholder="PROMO CODE"
                     value={couponCode}
                     onChange={(e) => setCouponCode(e.target.value)}
-                    disabled={couponApplied}
+                    disabled={couponApplied || isApplyingCoupon}
                     className="h-8 text-xs w-28 uppercase rounded-lg"
                   />
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleApplyCoupon}
-                    disabled={couponApplied || !couponCode.trim()}
-                    className="h-8 text-xs rounded-lg px-3"
-                  >
-                    {couponApplied ? "Applied" : "Apply"}
-                  </Button>
+                  {couponApplied ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleRemoveCoupon}
+                      className="h-8 text-xs rounded-lg px-3"
+                    >
+                      Remove
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleApplyCoupon}
+                      disabled={isApplyingCoupon || !couponCode.trim()}
+                      className="h-8 text-xs rounded-lg px-3"
+                    >
+                      {isApplyingCoupon ? "..." : "Apply"}
+                    </Button>
+                  )}
                 </div>
               </div>
               {couponError && <p className="text-[11px] text-destructive mt-1.5">{couponError}</p>}
-              {couponApplied && <p className="text-[11px] text-emerald-600 mt-1.5 font-medium">Coupon ONFOCUS10 applied successfully!</p>}
+              {couponApplied && appliedCouponDetails && (
+                <p className="text-[11px] text-emerald-600 mt-1.5 font-medium">
+                  {discountAmount > 0
+                    ? `Coupon ${appliedCouponDetails.code} applied (-₹${discountAmount})!`
+                    : `Coupon ${appliedCouponDetails.code} attached (requires minimum ₹${appliedCouponDetails.minOrderAmount || 0}).`}
+                </p>
+              )}
             </div>
 
             {/* Payment Error Banner */}

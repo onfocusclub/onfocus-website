@@ -1,8 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import { Pool } from "pg";
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { db, eventBookingsTable, type EventBooking } from "@workspace/db";
+import { validateAndComputeCouponDiscount, incrementCouponUsage } from "./coupons";
 
 const router = Router();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -26,6 +27,7 @@ async function ensureEventBookingsTable(): Promise<void> {
         companion_option TEXT,
         performer_count INT NOT NULL DEFAULT 0,
         audience_count INT NOT NULL DEFAULT 0,
+        attended_before TEXT,
         amount INT NOT NULL,
         currency TEXT NOT NULL DEFAULT 'INR',
         discount_amount INT NOT NULL DEFAULT 0,
@@ -38,6 +40,7 @@ async function ensureEventBookingsTable(): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS attended_before TEXT;
       CREATE INDEX IF NOT EXISTS idx_event_bookings_idempotency ON event_bookings(idempotency_key);
       CREATE INDEX IF NOT EXISTS idx_event_bookings_rzp_order ON event_bookings(razorpay_order_id);
     `);
@@ -113,6 +116,7 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       companionOption,
       performerCount = ticketType === "Performer" ? 1 : 0,
       audienceCount = 0,
+      attendedBefore,
       amount, // Total amount in INR
       discountAmount = 0,
       couponCode,
@@ -125,7 +129,9 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const totalAmount = Math.max(0, Number(amount) || 0);
+    let totalAmount = Math.max(0, Number(amount) || 0);
+    let verifiedDiscountAmount = Number(discountAmount) || 0;
+    let verifiedCouponCode: string | null = couponCode ? String(couponCode).trim().toUpperCase() : null;
 
     // 1. Check existing booking with this Idempotency Key (IDEMPOTENCY CHECK)
     const existingBookings = await db
@@ -167,6 +173,31 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       }
     }
 
+    // Validate coupon on server if a coupon code was supplied
+    if (verifiedCouponCode) {
+      const subtotalBeforeDiscount =
+        req.body.subtotal !== undefined
+          ? Math.max(0, Number(req.body.subtotal) || 0)
+          : totalAmount + verifiedDiscountAmount;
+
+      const couponCheck = await validateAndComputeCouponDiscount({
+        code: verifiedCouponCode,
+        ticketType,
+        eventId,
+        subtotal: subtotalBeforeDiscount,
+      });
+
+      if (!couponCheck.valid) {
+        res.status(400).json({
+          error: couponCheck.error || "Invalid or expired coupon code.",
+        });
+        return;
+      }
+
+      verifiedDiscountAmount = couponCheck.discountAmount;
+      totalAmount = couponCheck.finalTotal;
+    }
+
     const ticketCode = `OF-${Math.floor(100000 + Math.random() * 900000)}`;
 
     // 2. Handle Free Tickets / 0 Amount RSVP
@@ -182,18 +213,23 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
           customerEmail: customerEmail || "",
           customerPhone,
           city: city || "",
-          performanceType: performanceType || "",
+          performanceType: ticketType === "Performer" ? performanceType || "" : "",
           companionOption: companionOption || "",
           performerCount: Number(performerCount) || 0,
           audienceCount: Number(audienceCount) || 0,
+          attendedBefore: attendedBefore ? String(attendedBefore) : null,
           amount: 0,
           currency: "INR",
-          discountAmount: Number(discountAmount) || 0,
-          couponCode: couponCode || null,
+          discountAmount: verifiedDiscountAmount,
+          couponCode: verifiedCouponCode,
           status: "paid", // Instantly confirmed for free entry
           ticketCode,
         })
         .returning();
+
+      if (verifiedCouponCode) {
+        await incrementCouponUsage(verifiedCouponCode);
+      }
 
       res.status(200).json({
         success: true,
@@ -252,14 +288,15 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
         customerEmail: customerEmail || "",
         customerPhone,
         city: city || "",
-        performanceType: performanceType || "",
+        performanceType: ticketType === "Performer" ? performanceType || "" : "",
         companionOption: companionOption || "",
         performerCount: Number(performerCount) || 0,
         audienceCount: Number(audienceCount) || 0,
+        attendedBefore: attendedBefore ? String(attendedBefore) : null,
         amount: totalAmount,
         currency: "INR",
-        discountAmount: Number(discountAmount) || 0,
-        couponCode: couponCode || null,
+        discountAmount: verifiedDiscountAmount,
+        couponCode: verifiedCouponCode,
         razorpayOrderId: rzpOrder.id,
         status: "created",
         ticketCode,
@@ -356,6 +393,10 @@ router.post("/verify-payment", async (req: Request, res: Response): Promise<void
       .where(eq(eventBookingsTable.id, booking.id))
       .returning();
 
+    if (booking.status !== "paid" && updatedBooking.couponCode) {
+      await incrementCouponUsage(updatedBooking.couponCode);
+    }
+
     res.status(200).json({
       success: true,
       verified: true,
@@ -395,18 +436,150 @@ router.get("/booking/:ticketCode", async (req: Request, res: Response): Promise<
 });
 
 // -----------------------------------------------------------------------------
-// GET /api/payments/bookings (Admin list of all bookings)
+// GET /api/payments/bookings (Admin list of all bookings & ticket sales summary)
 // -----------------------------------------------------------------------------
 router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
   await ensureEventBookingsTable();
 
   try {
-    const bookings = await db
+    const allBookings = await db
       .select()
       .from(eventBookingsTable)
-      .orderBy(eventBookingsTable.createdAt);
+      .orderBy(desc(eventBookingsTable.createdAt));
 
-    res.status(200).json({ success: true, bookings });
+    const eventIdFilter = String(req.query.eventId || "").trim();
+    const ticketTypeFilter = String(req.query.ticketType || "").trim().toLowerCase();
+    const statusFilter = String(req.query.status || "").trim().toLowerCase();
+    const searchFilter = String(req.query.search || "").trim().toLowerCase();
+
+    // Summary metrics are computed across all bookings (or event-filtered if eventId is provided)
+    const baseForSummary = eventIdFilter && eventIdFilter !== "all"
+      ? allBookings.filter((b) => String(b.eventId) === eventIdFilter)
+      : allBookings;
+
+    let totalRevenue = 0;
+    let totalDiscountGiven = 0;
+    let paidBookingsCount = 0;
+    let pendingBookingsCount = 0;
+    let failedBookingsCount = 0;
+    let totalPerformers = 0;
+    let totalAudience = 0;
+    let performerBookingsCount = 0;
+    let audienceBookingsCount = 0;
+    let performerRevenue = 0;
+    let audienceRevenue = 0;
+
+    const eventMap: Record<
+      string,
+      {
+        eventId: string;
+        eventTitle: string;
+        paidBookings: number;
+        performerTickets: number;
+        audienceTickets: number;
+        totalTickets: number;
+        revenue: number;
+        discounts: number;
+      }
+    > = {};
+
+    for (const b of baseForSummary) {
+      if (b.status === "paid") {
+        paidBookingsCount += 1;
+        totalRevenue += b.amount || 0;
+        totalDiscountGiven += b.discountAmount || 0;
+        totalPerformers += b.performerCount || 0;
+        totalAudience += b.audienceCount || 0;
+
+        if ((b.ticketType || "").toLowerCase() === "performer") {
+          performerBookingsCount += 1;
+          performerRevenue += b.amount || 0;
+        } else {
+          audienceBookingsCount += 1;
+          audienceRevenue += b.amount || 0;
+        }
+
+        const key = String(b.eventId);
+        if (!eventMap[key]) {
+          eventMap[key] = {
+            eventId: key,
+            eventTitle: b.eventTitle,
+            paidBookings: 0,
+            performerTickets: 0,
+            audienceTickets: 0,
+            totalTickets: 0,
+            revenue: 0,
+            discounts: 0,
+          };
+        }
+        eventMap[key].paidBookings += 1;
+        eventMap[key].performerTickets += b.performerCount || 0;
+        eventMap[key].audienceTickets += b.audienceCount || 0;
+        eventMap[key].totalTickets += (b.performerCount || 0) + (b.audienceCount || 0);
+        eventMap[key].revenue += b.amount || 0;
+        eventMap[key].discounts += b.discountAmount || 0;
+      } else if (b.status === "failed") {
+        failedBookingsCount += 1;
+      } else {
+        pendingBookingsCount += 1;
+      }
+    }
+
+    const filteredBookings = allBookings.filter((b) => {
+      if (eventIdFilter && eventIdFilter !== "all" && String(b.eventId) !== eventIdFilter) {
+        return false;
+      }
+      if (
+        ticketTypeFilter &&
+        ticketTypeFilter !== "all" &&
+        (b.ticketType || "").toLowerCase() !== ticketTypeFilter
+      ) {
+        return false;
+      }
+      if (statusFilter && statusFilter !== "all" && (b.status || "").toLowerCase() !== statusFilter) {
+        return false;
+      }
+      if (searchFilter) {
+        const hay = [
+          b.ticketCode,
+          b.customerName,
+          b.customerPhone,
+          b.customerEmail,
+          b.city,
+          b.eventTitle,
+          b.performanceType,
+          b.couponCode,
+          b.razorpayPaymentId,
+          b.razorpayOrderId,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(searchFilter)) return false;
+      }
+      return true;
+    });
+
+    res.status(200).json({
+      success: true,
+      bookings: filteredBookings,
+      summary: {
+        totalBookings: baseForSummary.length,
+        paidBookingsCount,
+        pendingBookingsCount,
+        failedBookingsCount,
+        totalRevenue,
+        totalDiscountGiven,
+        totalPerformers,
+        totalAudience,
+        totalTicketsSold: totalPerformers + totalAudience,
+        performerBookingsCount,
+        audienceBookingsCount,
+        performerRevenue,
+        audienceRevenue,
+        eventBreakdown: Object.values(eventMap).sort((a, b) => b.revenue - a.revenue),
+      },
+    });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Failed to fetch bookings list." });
   }

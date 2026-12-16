@@ -7,6 +7,7 @@ import eventsRouter from "./events";
 import adminRouter from "./admin";
 import eventCategoriesRouter from "./eventCategories";
 import paymentsRouter from "./payments";
+import couponsRouter from "./coupons";
 
 const router: IRouter = Router();
 
@@ -16,6 +17,7 @@ router.use(categoriesRouter);
 router.use(inquiryRouter);
 router.use("/events", eventsRouter);
 router.use("/event-categories", eventCategoriesRouter);
+router.use("/coupons", couponsRouter);
 router.use("/payments", paymentsRouter);
 router.use("/admin", adminRouter);
 
