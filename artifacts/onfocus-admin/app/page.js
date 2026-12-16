@@ -9,6 +9,11 @@ import DeleteModal from "./components/DeleteModal";
 import CategoriesTable from "./components/CategoriesTable";
 import CategoryModal from "./components/CategoryModal";
 import DeleteCategoryModal from "./components/DeleteCategoryModal";
+import CouponsTable from "./components/CouponsTable";
+import CouponModal from "./components/CouponModal";
+import DeleteCouponModal from "./components/DeleteCouponModal";
+import TicketSalesTable from "./components/TicketSalesTable";
+import BookingDetailsModal from "./components/BookingDetailsModal";
 import {
   adminVerify,
   fetchEvents,
@@ -19,6 +24,11 @@ import {
   createEventCategory,
   updateEventCategory,
   deleteEventCategory,
+  fetchCoupons,
+  createCoupon,
+  updateCoupon,
+  deleteCoupon,
+  fetchBookings,
   checkServerStatus,
 } from "./lib/api";
 import {
@@ -52,6 +62,16 @@ export default function AdminPage() {
   const [categories, setCategories] = useState([]);
   const [isLoadingCategories, setIsLoadingCategories] = useState(false);
 
+  // Coupons list state
+  const [coupons, setCoupons] = useState([]);
+  const [isLoadingCoupons, setIsLoadingCoupons] = useState(false);
+
+  // Ticket Sales & Collected Data state
+  const [bookings, setBookings] = useState([]);
+  const [bookingsSummary, setBookingsSummary] = useState(null);
+  const [isLoadingBookings, setIsLoadingBookings] = useState(false);
+  const [selectedBooking, setSelectedBooking] = useState(null);
+
   // Event Modal states
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState(null);
@@ -65,6 +85,13 @@ export default function AdminPage() {
   const [deletingCategory, setDeletingCategory] = useState(null);
   const [isCategorySubmitting, setIsCategorySubmitting] = useState(false);
   const [isCategoryDeleting, setIsCategoryDeleting] = useState(false);
+
+  // Coupon Modal states
+  const [isAddCouponOpen, setIsAddCouponOpen] = useState(false);
+  const [editingCoupon, setEditingCoupon] = useState(null);
+  const [deletingCoupon, setDeletingCoupon] = useState(null);
+  const [isCouponSubmitting, setIsCouponSubmitting] = useState(false);
+  const [isCouponDeleting, setIsCouponDeleting] = useState(false);
 
   // Notification Toast state
   const [toast, setToast] = useState(null);
@@ -156,13 +183,50 @@ export default function AdminPage() {
     }
   }, []);
 
+  // 4. Fetch Coupons
+  const loadCoupons = useCallback(async () => {
+    setIsLoadingCoupons(true);
+    try {
+      const res = await fetchCoupons();
+      if (res && Array.isArray(res.coupons)) {
+        setCoupons(res.coupons);
+      } else if (Array.isArray(res)) {
+        setCoupons(res);
+      }
+    } catch (err) {
+      console.error("Failed to load coupons:", err);
+    } finally {
+      setIsLoadingCoupons(false);
+    }
+  }, []);
+
+  // 5. Fetch Ticket Sales & Bookings
+  const loadBookings = useCallback(async () => {
+    setIsLoadingBookings(true);
+    try {
+      const res = await fetchBookings({}, adminToken);
+      if (res && Array.isArray(res.bookings)) {
+        setBookings(res.bookings);
+      }
+      if (res && res.summary) {
+        setBookingsSummary(res.summary);
+      }
+    } catch (err) {
+      console.error("Failed to load bookings:", err);
+    } finally {
+      setIsLoadingBookings(false);
+    }
+  }, [adminToken]);
+
   // Load data when authenticated
   useEffect(() => {
     if (isAuthenticated) {
       loadEvents();
       loadCategories();
+      loadCoupons();
+      loadBookings();
     }
-  }, [isAuthenticated, loadEvents, loadCategories]);
+  }, [isAuthenticated, loadEvents, loadCategories, loadCoupons, loadBookings]);
 
   // Handle Login Success
   const handleLoginSuccess = (user, token) => {
@@ -172,6 +236,8 @@ export default function AdminPage() {
     showToast(`Welcome back, ${user.name || "Admin"}!`);
     loadEvents();
     loadCategories();
+    loadCoupons();
+    loadBookings();
   };
 
   // Handle Logout
@@ -283,6 +349,64 @@ export default function AdminPage() {
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Coupon Handlers
+  // ---------------------------------------------------------------------------
+  const handleCreateCoupon = async (couponData) => {
+    setIsCouponSubmitting(true);
+    try {
+      await createCoupon(couponData, adminToken);
+      setIsAddCouponOpen(false);
+      showToast(`Coupon "${couponData.code}" created!`);
+      await loadCoupons();
+    } catch (err) {
+      showToast(err.message || "Failed to create coupon", "error");
+    } finally {
+      setIsCouponSubmitting(false);
+    }
+  };
+
+  const handleUpdateCoupon = async (couponData) => {
+    if (!editingCoupon) return;
+    setIsCouponSubmitting(true);
+    try {
+      await updateCoupon(editingCoupon.id, couponData, adminToken);
+      setEditingCoupon(null);
+      showToast("Coupon updated successfully!");
+      await loadCoupons();
+    } catch (err) {
+      showToast(err.message || "Failed to update coupon", "error");
+    } finally {
+      setIsCouponSubmitting(false);
+    }
+  };
+
+  const handleToggleCouponActive = async (coupon) => {
+    try {
+      const currentActive = coupon.isActive !== false && coupon.is_active !== false;
+      await updateCoupon(coupon.id, { isActive: !currentActive }, adminToken);
+      showToast(`Coupon "${coupon.code}" ${!currentActive ? "activated" : "deactivated"}.`);
+      await loadCoupons();
+    } catch (err) {
+      showToast(err.message || "Failed to update coupon status", "error");
+    }
+  };
+
+  const handleDeleteCoupon = async () => {
+    if (!deletingCoupon) return;
+    setIsCouponDeleting(true);
+    try {
+      await deleteCoupon(deletingCoupon.id, adminToken);
+      showToast(`Coupon "${deletingCoupon.code}" deleted.`);
+      setDeletingCoupon(null);
+      await loadCoupons();
+    } catch (err) {
+      showToast(err.message || "Failed to delete coupon", "error");
+    } finally {
+      setIsCouponDeleting(false);
+    }
+  };
+
   // Metrics
   const totalEvents = events.length;
   const activeEvents = events.filter((e) => (e.status || "active") === "active").length;
@@ -291,6 +415,21 @@ export default function AdminPage() {
 
   const totalCategories = categories.length;
   const activeCategories = categories.filter((c) => c.isActive !== false && c.is_active !== false).length;
+
+  const totalCoupons = coupons.length;
+  const activeCoupons = coupons.filter((c) => c.isActive !== false && c.is_active !== false).length;
+  const performerCoupons = coupons.filter((c) => (c.applicableTo || c.applicable_to) === "performer" || (c.applicableTo || c.applicable_to) === "both").length;
+  const totalRedemptions = coupons.reduce((sum, c) => sum + (c.usedCount ?? c.used_count ?? 0), 0);
+
+  const paidBookingsCount = bookingsSummary?.paidBookingsCount ?? bookings.filter((b) => b.status === "paid").length;
+  const totalRevenue = bookingsSummary?.totalRevenue ?? 0;
+  const totalTicketsSold = bookingsSummary?.totalTicketsSold ?? 0;
+  const totalPerformersSold = bookingsSummary?.totalPerformers ?? 0;
+  const totalAudienceSold = bookingsSummary?.totalAudience ?? 0;
+  const performerBookingsCount = bookingsSummary?.performerBookingsCount ?? 0;
+  const audienceBookingsCount = bookingsSummary?.audienceBookingsCount ?? 0;
+  const performerRevenue = bookingsSummary?.performerRevenue ?? 0;
+  const audienceRevenue = bookingsSummary?.audienceRevenue ?? 0;
 
   if (isCheckingAuth) {
     return (
@@ -314,8 +453,8 @@ export default function AdminPage() {
         <div className="fixed top-5 right-5 z-50 animate-in slide-in-from-top-3 duration-200 max-w-md">
           <div
             className={`flex items-start gap-2.5 px-4 py-3 rounded-xl shadow-lg border text-xs font-semibold ${toast.type === "error"
-                ? "bg-red-950 text-white border-red-800"
-                : "bg-zinc-950 text-white border-zinc-800"
+              ? "bg-red-950 text-white border-red-800"
+              : "bg-zinc-950 text-white border-zinc-800"
               }`}
           >
             {toast.type === "error" ? (
@@ -339,12 +478,12 @@ export default function AdminPage() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Tab Switcher & Top Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-zinc-200/80 pb-5">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               onClick={() => setActiveTab("events")}
               className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "events"
-                  ? "bg-zinc-900 text-white shadow-sm"
-                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                ? "bg-zinc-900 text-white shadow-sm"
+                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
                 }`}
             >
               Live Events ({totalEvents})
@@ -352,11 +491,29 @@ export default function AdminPage() {
             <button
               onClick={() => setActiveTab("categories")}
               className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "categories"
-                  ? "bg-zinc-900 text-white shadow-sm"
-                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                ? "bg-zinc-900 text-white shadow-sm"
+                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
                 }`}
             >
               Event Categories ({totalCategories})
+            </button>
+            <button
+              onClick={() => setActiveTab("coupons")}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "coupons"
+                ? "bg-zinc-900 text-white shadow-sm"
+                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                }`}
+            >
+              Coupons & Discounts ({totalCoupons})
+            </button>
+            <button
+              onClick={() => setActiveTab("sales")}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "sales"
+                ? "bg-zinc-900 text-white shadow-sm"
+                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                }`}
+            >
+              Ticket Sales & Data ({paidBookingsCount})
             </button>
           </div>
         </div>
@@ -491,6 +648,143 @@ export default function AdminPage() {
             />
           </div>
         )}
+
+        {/* ============================================================== */}
+        {/* TAB 3: COUPONS & DISCOUNTS MANAGEMENT                          */}
+        {/* ============================================================== */}
+        {activeTab === "coupons" && (
+          <div className="space-y-6 animate-in fade-in duration-150">
+            {/* Metric Cards for Coupons */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Total Coupons
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {totalCoupons}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  Created promo codes
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Active Coupons
+                </div>
+                <div className="text-2xl font-extrabold text-emerald-600 mt-1">
+                  {activeCoupons}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  Live at checkout
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Performer Eligible
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {performerCoupons}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  Performers & shared codes
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Total Redemptions
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {totalRedemptions}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  Successful uses recorded
+                </div>
+              </div>
+            </div>
+
+            {/* Coupons Table */}
+            <CouponsTable
+              coupons={coupons}
+              isLoading={isLoadingCoupons}
+              onRefresh={loadCoupons}
+              onAddNew={() => setIsAddCouponOpen(true)}
+              onEdit={(c) => setEditingCoupon(c)}
+              onDelete={(c) => setDeletingCoupon(c)}
+              onToggleActive={handleToggleCouponActive}
+            />
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 4: TICKET SALES & COLLECTED DATA                           */}
+        {/* ============================================================== */}
+        {activeTab === "sales" && (
+          <div className="space-y-6 animate-in fade-in duration-150">
+            {/* Metric Cards for Sales & Data */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Total Ticket Revenue
+                </div>
+                <div className="text-2xl font-extrabold text-emerald-600 mt-1">
+                  ₹{totalRevenue.toLocaleString("en-IN")}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  From {paidBookingsCount} confirmed booking{paidBookingsCount === 1 ? "" : "s"}
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Total Tickets Sold
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {totalTicketsSold}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  {totalPerformersSold} Performer • {totalAudienceSold} Audience
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Performer Data
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {performerBookingsCount}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  {totalPerformersSold} slot{totalPerformersSold === 1 ? "" : "s"} • ₹{performerRevenue.toLocaleString("en-IN")}
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-zinc-200/80 shadow-2xs">
+                <div className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+                  Audience Registrations
+                </div>
+                <div className="text-2xl font-extrabold text-zinc-950 mt-1">
+                  {audienceBookingsCount}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-1">
+                  {totalAudienceSold} total guest pass{totalAudienceSold === 1 ? "" : "es"} • ₹{audienceRevenue.toLocaleString("en-IN")}
+                </div>
+              </div>
+            </div>
+
+            {/* Ticket Sales & Collected Performer/Audience Data Table */}
+            <TicketSalesTable
+              bookings={bookings}
+              summary={bookingsSummary}
+              events={events}
+              isLoading={isLoadingBookings}
+              onRefresh={loadBookings}
+              onViewDetails={(booking) => setSelectedBooking(booking)}
+            />
+          </div>
+        )}
       </main>
 
       {/* Add Event Modal */}
@@ -553,8 +847,45 @@ export default function AdminPage() {
         onConfirm={handleDeleteCategory}
       />
 
+      {/* Add Coupon Modal */}
+      <CouponModal
+        isOpen={isAddCouponOpen}
+        mode="add"
+        events={events}
+        isSubmitting={isCouponSubmitting}
+        onClose={() => setIsAddCouponOpen(false)}
+        onSubmit={handleCreateCoupon}
+      />
+
+      {/* Edit Coupon Modal */}
+      <CouponModal
+        isOpen={Boolean(editingCoupon)}
+        mode="edit"
+        couponData={editingCoupon}
+        events={events}
+        isSubmitting={isCouponSubmitting}
+        onClose={() => setEditingCoupon(null)}
+        onSubmit={handleUpdateCoupon}
+      />
+
+      {/* Delete Coupon Confirmation Modal */}
+      <DeleteCouponModal
+        isOpen={Boolean(deletingCoupon)}
+        coupon={deletingCoupon}
+        isDeleting={isCouponDeleting}
+        onCancel={() => setDeletingCoupon(null)}
+        onConfirm={handleDeleteCoupon}
+      />
+
+      {/* Booking & Attendee Details Modal */}
+      <BookingDetailsModal
+        isOpen={Boolean(selectedBooking)}
+        booking={selectedBooking}
+        onClose={() => setSelectedBooking(null)}
+      />
+
       {/* Minimal Footer */}
-      <footer className="border-t border-zinc-200 bg-white py-6 mt-12">
+      {/* <footer className="border-t border-zinc-200 bg-white py-6 mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-zinc-500 gap-2">
           <div>
             ONFOCUS Admin Panel • Connected to Express API Server ({serverOnline ? "Online" : "Connecting..."})
@@ -563,7 +894,7 @@ export default function AdminPage() {
             Built with Next.js & Tailwind CSS
           </div>
         </div>
-      </footer>
+      </footer> */}
     </div>
   );
 }

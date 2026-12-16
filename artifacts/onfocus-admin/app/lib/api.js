@@ -153,6 +153,63 @@ export async function deleteEventCategory(id, token) {
 }
 
 // -----------------------------------------------------------------------------
+// Coupons & Discounts CRUD
+// -----------------------------------------------------------------------------
+export async function fetchCoupons(params = {}) {
+  const query = new URLSearchParams();
+  if (params.search) query.set("search", params.search);
+  if (params.applicableTo && params.applicableTo !== "all") query.set("applicableTo", params.applicableTo);
+  if (params.active !== undefined) query.set("active", String(params.active));
+
+  const url = `${API_BASE}/api/coupons${query.toString() ? `?${query.toString()}` : ""}`;
+  const res = await fetch(url);
+  return await safeJson(res, "Failed to fetch coupons");
+}
+
+export async function createCoupon(couponData, token) {
+  const res = await fetch(`${API_BASE}/api/coupons`, {
+    method: "POST",
+    headers: getAuthHeaders(token),
+    body: JSON.stringify(couponData),
+  });
+  return await safeJson(res, "Failed to create coupon");
+}
+
+export async function updateCoupon(id, couponData, token) {
+  const res = await fetch(`${API_BASE}/api/coupons/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(token),
+    body: JSON.stringify(couponData),
+  });
+  return await safeJson(res, "Failed to update coupon");
+}
+
+export async function deleteCoupon(id, token) {
+  const res = await fetch(`${API_BASE}/api/coupons/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(token),
+  });
+  return await safeJson(res, "Failed to delete coupon");
+}
+
+// -----------------------------------------------------------------------------
+// Ticket Sales & Performer/Audience Bookings Data
+// -----------------------------------------------------------------------------
+export async function fetchBookings(params = {}, token) {
+  const query = new URLSearchParams();
+  if (params.eventId && params.eventId !== "all") query.set("eventId", params.eventId);
+  if (params.ticketType && params.ticketType !== "all") query.set("ticketType", params.ticketType);
+  if (params.status && params.status !== "all") query.set("status", params.status);
+  if (params.search) query.set("search", params.search);
+
+  const url = `${API_BASE}/api/payments/bookings${query.toString() ? `?${query.toString()}` : ""}`;
+  const res = await fetch(url, {
+    headers: getAuthHeaders(token),
+  });
+  return await safeJson(res, "Failed to fetch ticket sales & bookings");
+}
+
+// -----------------------------------------------------------------------------
 // Cloudinary Image Upload from Device
 // -----------------------------------------------------------------------------
 export async function uploadEventImage(file, token) {
