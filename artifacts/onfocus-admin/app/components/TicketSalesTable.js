@@ -14,6 +14,7 @@ export default function TicketSalesTable({
   summary = null,
   events = [],
   isLoading = false,
+  lastSyncedAt = null,
   onRefresh,
   onViewDetails,
 }) {
@@ -249,9 +250,23 @@ export default function TicketSalesTable({
           >
             <option value="all">All Status</option>
             <option value="paid">Paid / Confirmed</option>
-            <option value="created">Pending</option>
+            <option value="submitted">Form Submitted</option>
+            <option value="created">Payment Initiated</option>
             <option value="failed">Failed</option>
           </select>
+
+          <div
+            title="Auto-syncing live registrations every 5 seconds"
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-[11px] font-semibold text-emerald-700"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>Live</span>
+            {lastSyncedAt && (
+              <span className="text-emerald-600/80 font-normal hidden sm:inline">
+                • {new Date(lastSyncedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+              </span>
+            )}
+          </div>
 
           <button
             type="button"
@@ -429,7 +444,7 @@ export default function TicketSalesTable({
                         )}
                       </td>
 
-                      {/* Status */}
+                      {/* Live Status */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
@@ -437,6 +452,8 @@ export default function TicketSalesTable({
                               ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                               : status === "failed"
                               ? "bg-red-50 text-red-700 border-red-200"
+                              : status === "submitted"
+                              ? "bg-sky-50 text-sky-700 border-sky-200"
                               : "bg-amber-50 text-amber-700 border-amber-200"
                           }`}
                         >
@@ -446,10 +463,18 @@ export default function TicketSalesTable({
                                 ? "bg-emerald-500"
                                 : status === "failed"
                                 ? "bg-red-500"
+                                : status === "submitted"
+                                ? "bg-sky-500"
                                 : "bg-amber-500"
                             }`}
                           />
-                          {status === "paid" ? "Paid" : status === "failed" ? "Failed" : "Pending"}
+                          {status === "paid"
+                            ? "Paid"
+                            : status === "failed"
+                            ? "Failed"
+                            : status === "submitted"
+                            ? "Form Submitted"
+                            : "Payment Initiated"}
                         </span>
                       </td>
 

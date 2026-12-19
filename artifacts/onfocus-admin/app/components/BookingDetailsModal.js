@@ -98,6 +98,8 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
                       ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                       : status === "failed"
                       ? "bg-red-50 text-red-700 border-red-200"
+                      : status === "submitted"
+                      ? "bg-sky-50 text-sky-700 border-sky-200"
                       : "bg-amber-50 text-amber-700 border-amber-200"
                   }`}
                 >
@@ -107,10 +109,18 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
                         ? "bg-emerald-500"
                         : status === "failed"
                         ? "bg-red-500"
+                        : status === "submitted"
+                        ? "bg-sky-500"
                         : "bg-amber-500"
                     }`}
                   />
-                  {status === "paid" ? "Paid & Confirmed" : status === "failed" ? "Failed" : "Pending"}
+                  {status === "paid"
+                    ? "Paid & Confirmed"
+                    : status === "failed"
+                    ? "Failed"
+                    : status === "submitted"
+                    ? "Form Submitted (Awaiting Payment)"
+                    : "Payment Initiated"}
                 </span>
               </div>
             </div>

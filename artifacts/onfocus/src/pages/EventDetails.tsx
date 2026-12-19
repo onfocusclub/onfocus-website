@@ -24,6 +24,7 @@ import { SiWhatsapp } from "react-icons/si";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { useAuth } from "@/context/AuthContext";
 import { getEventById, CURATED_EVENTS, type EventItem } from "@/lib/eventsData";
 
 type Step = "details" | "form" | "confirm" | "ticket";
@@ -44,9 +45,28 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+async function parseSafeJson(res: Response, fallbackMsg: string): Promise<any> {
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    try {
+      return await res.json();
+    } catch {
+      return {};
+    }
+  }
+  const text = await res.text();
+  if (text.includes("<!DOCTYPE") || text.includes("Cannot POST") || text.includes("Cannot GET")) {
+    throw new Error(
+      `API server endpoint returned ${res.status}. Please restart the api-server on port 3000 so the latest routes are loaded.`
+    );
+  }
+  throw new Error(text || `${fallbackMsg} (${res.status})`);
+}
+
 export function EventDetails() {
   const params = useParams<{ id: string }>();
   const [, navigate] = useLocation();
+  const { user, isLoading: isAuthLoading, openModal } = useAuth();
 
   const [liveEvent, setLiveEvent] = useState<EventItem | null>(() => getEventById(params?.id || "") || null);
   const [isLoadingEvent, setIsLoadingEvent] = useState<boolean>(!liveEvent);
@@ -95,6 +115,19 @@ export function EventDetails() {
     }
   }, [event]);
 
+  useEffect(() => {
+    if (step === "form" && !isAuthLoading && !user) {
+      openModal();
+    }
+  }, [step, isAuthLoading, user, openModal]);
+
+  useEffect(() => {
+    if (user) {
+      if (!fullName && user.name) setFullName(user.name);
+      if (!email && user.email) setEmail(user.email);
+    }
+  }, [user]);
+
   // Discount Offer Code
   const [couponCode, setCouponCode] = useState("");
   const [couponApplied, setCouponApplied] = useState(false);
@@ -116,6 +149,8 @@ export function EventDetails() {
   const [showScannerPreview, setShowScannerPreview] = useState(false);
 
   // Payment Gateway & Idempotency Key state
+  const [isSavingRegistration, setIsSavingRegistration] = useState(false);
+  const [formSaveError, setFormSaveError] = useState("");
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState("");
@@ -204,7 +239,7 @@ export function EventDetails() {
           subtotal,
         }),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res, "Failed to validate coupon code");
       if (!res.ok || !data.valid) {
         setCouponApplied(false);
         setAppliedCouponDetails(null);
@@ -232,6 +267,8 @@ export function EventDetails() {
 
   const handleSelectCategory = (category: CategoryType) => {
     setChosenCategory(category);
+    setIdempotencyKey("");
+    setFormSaveError("");
     setCouponCode("");
     setCouponApplied(false);
     setAppliedCouponDetails(null);
@@ -243,22 +280,70 @@ export function EventDetails() {
     window.scrollTo({ top: 400, behavior: "smooth" });
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormSaveError("");
+    if (!user) {
+      openModal();
+      return;
+    }
     if (!fullName.trim() || !phone.trim()) {
-      alert("Please provide your full name and mobile number.");
+      setFormSaveError("Please provide your full name and mobile number.");
       return;
     }
     if (!agreedTerms) {
-      alert("Please agree with the event Terms & Conditions to proceed.");
+      setFormSaveError("Please agree with the event Terms & Conditions to proceed.");
       return;
     }
-    // Generate unique idempotency key for this checkout attempt
-    const newIdempKey = `OF-IDEMP-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-    setIdempotencyKey(newIdempKey);
-    setPaymentError("");
-    setStep("confirm");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+
+    // Reuse session idempotency key if user edited the form, or create a new one
+    const activeKey =
+      idempotencyKey || `OF-IDEMP-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    setIdempotencyKey(activeKey);
+    setIsSavingRegistration(true);
+
+    try {
+      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const res = await fetch(`${API_BASE}/api/payments/save-registration`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Idempotency-Key": activeKey,
+        },
+        body: JSON.stringify({
+          idempotencyKey: activeKey,
+          eventId: event.id || event.slug,
+          eventTitle: event.title,
+          ticketType: chosenCategory,
+          customerName: fullName,
+          customerEmail: email,
+          customerPhone: phone,
+          city,
+          performanceType: chosenCategory === "Performer" ? performanceType : "",
+          companionOption,
+          performerCount: chosenCategory === "Performer" ? 1 : 0,
+          audienceCount,
+          attendedBefore,
+          amount: grandTotal,
+        }),
+      });
+
+      const data = await parseSafeJson(res, "Failed to save registration details");
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to save your registration details. Please try again.");
+      }
+
+      if (data.ticketCode) {
+        setTicketId(data.ticketCode);
+      }
+      setPaymentError("");
+      setStep("confirm");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err: any) {
+      setFormSaveError(err?.message || "Unable to save registration details. Please try again.");
+    } finally {
+      setIsSavingRegistration(false);
+    }
   };
 
   const handleConfirmOrder = async () => {
@@ -304,7 +389,7 @@ export function EventDetails() {
         }),
       });
 
-      const orderData = await orderRes.json();
+      const orderData = await parseSafeJson(orderRes, "Failed to create payment order");
 
       if (!orderRes.ok || !orderData.success) {
         throw new Error(orderData.error || "Failed to create payment order. Please try again.");
@@ -358,7 +443,7 @@ export function EventDetails() {
               }),
             });
 
-            const verifyData = await verifyRes.json();
+            const verifyData = await parseSafeJson(verifyRes, "Payment verification failed");
 
             if (verifyRes.ok && verifyData.success) {
               setTicketId(verifyData.ticketCode || orderData.ticketCode);
@@ -789,7 +874,52 @@ export function EventDetails() {
                 <label className="text-xs font-bold uppercase tracking-wider text-foreground block mb-2">
                   {chosenCategory === "Performer" ? "6" : "5"}. Are you bringing FAMILY or FRIENDS with you?
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+
+                <div className="bg-muted/30 p-4 rounded-xl border border-border/60 flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-xs sm:text-sm font-semibold text-foreground block">
+                      {chosenCategory === "Performer" ? "Add Audience Members" : "Audience Passes"}
+                    </span>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      {audienceRate === 0 ? "Free entry per guest" : `₹${audienceRate} per audience pass`}
+                    </p>
+                  </div>
+
+                  <div className="inline-flex items-center gap-2.5 bg-white rounded-full p-1 border border-border shadow-xs shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.max(chosenCategory === "Audience" ? 1 : 0, audienceCount - 1);
+                        setAudienceCount(next);
+                        setCompanionOption(
+                          next === 0 ? "No, I'm coming alone." : next === 1 ? "Yes, +1" : next === 2 ? "Yes, +2" : "More than +2"
+                        );
+                      }}
+                      className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-sm font-bold text-foreground hover:bg-muted/80 transition-colors cursor-pointer"
+                      aria-label="Decrease audience count"
+                    >
+                      -
+                    </button>
+                    <span className="text-sm font-bold text-foreground w-6 text-center tabular-nums">
+                      {audienceCount}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.min(10, audienceCount + 1);
+                        setAudienceCount(next);
+                        setCompanionOption(
+                          next === 0 ? "No, I'm coming alone." : next === 1 ? "Yes, +1" : next === 2 ? "Yes, +2" : "More than +2"
+                        );
+                      }}
+                      className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-sm font-bold text-foreground hover:bg-muted/80 transition-colors cursor-pointer"
+                      aria-label="Increase audience count"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                {/* <div className="grid grid-cols-2 gap-2">
                   {["No, I'm coming alone.", "Yes, +1", "Yes, +2", "More than +2"].map((opt) => (
                     <label
                       key={opt}
@@ -817,21 +947,21 @@ export function EventDetails() {
                       <span className="leading-tight">{opt}</span>
                     </label>
                   ))}
-                </div>
+                </div> */}
               </div>
 
               {/* 7. ADD AUDIENCE MEMBER COUNTER */}
-              <div className="bg-muted/30 p-4 rounded-xl border border-border/60 flex items-center justify-between">
-                <div>
+              {/* <div className="bg-muted/30 p-4 rounded-xl border border-border/60 flex items-center justify-between"> */}
+              {/* <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-foreground block">
                     {chosenCategory === "Performer" ? "7" : "6"}. Add Audience Member:
                   </label>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
                     ₹{audienceRate} per audience pass
                   </p>
-                </div>
+                </div> */}
 
-                <div className="flex items-center gap-3 bg-white rounded-full p-1 border border-border shadow-xs">
+              {/* <div className="flex items-center gap-3 bg-white rounded-full p-1 border border-border shadow-xs">
                   <button
                     type="button"
                     onClick={() =>
@@ -853,11 +983,11 @@ export function EventDetails() {
                   >
                     +
                   </button>
-                </div>
-              </div>
+                </div> */}
+              {/* </div> */}
 
               {/* 8. HAVE YOU ATTENDED ANY ON FOCUS EVENT BEFORE? */}
-              <div>
+              {/* <div>
                 <label className="text-xs font-bold uppercase tracking-wider text-foreground block mb-2">
                   {chosenCategory === "Performer" ? "8" : "7"}. Have you attended any On Focus event before?
                 </label>
@@ -881,7 +1011,7 @@ export function EventDetails() {
                     </label>
                   ))}
                 </div>
-              </div>
+              </div> */}
 
               {/* TERMS AGREEMENT */}
               <div className="pt-2">
@@ -898,13 +1028,28 @@ export function EventDetails() {
                 </label>
               </div>
 
+              {formSaveError && (
+                <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-xs text-destructive flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-snug">{formSaveError}</span>
+                </div>
+              )}
+
               {/* CONTINUE BUTTON */}
               <Button
                 type="submit"
+                disabled={isSavingRegistration}
                 size="lg"
-                className="w-full rounded-full font-bold h-12 text-sm bg-foreground text-background hover:bg-foreground/90 transition-all shadow-md"
+                className="w-full rounded-full font-bold h-12 text-sm bg-foreground text-background hover:bg-foreground/90 transition-all shadow-md cursor-pointer disabled:opacity-60"
               >
-                Continue
+                {isSavingRegistration ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="w-4 h-4 border-2 border-background border-t-transparent rounded-full animate-spin" />
+                    Saving Registration...
+                  </span>
+                ) : (
+                  "Continue"
+                )}
               </Button>
             </form>
           </motion.div>
@@ -968,32 +1113,56 @@ export function EventDetails() {
                   </div>
                 )}
 
-                {/* Audience Pass(es) */}
-                {audienceCount > 0 && (
-                  <div className="flex items-center justify-between pt-3">
-                    <div>
-                      <p className="text-sm font-semibold text-foreground">Audience Ticket</p>
-                      <div className="flex items-center gap-2 mt-1">
-                        <button
-                          onClick={() => setAudienceCount(Math.max(chosenCategory === "Audience" ? 1 : 0, audienceCount - 1))}
-                          className="w-5 h-5 rounded-full bg-muted flex items-center justify-center text-xs font-bold hover:bg-muted/80 cursor-pointer"
-                        >
-                          -
-                        </button>
-                        <span className="text-xs font-semibold text-foreground">{audienceCount}</span>
-                        <button
-                          onClick={() => setAudienceCount(Math.min(10, audienceCount + 1))}
-                          className="w-5 h-5 rounded-full bg-muted flex items-center justify-center text-xs font-bold hover:bg-muted/80 cursor-pointer"
-                        >
-                          +
-                        </button>
-                      </div>
+                {/* Audience Pass(es) — Always visible so Performer bookings can add/remove audience tickets even at 0 */}
+                <div className="flex items-center justify-between pt-3">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">
+                      Audience Ticket
+                      {chosenCategory === "Performer" && (
+                        <span className="text-[11px] font-normal text-muted-foreground ml-1.5">
+                          (Add family / friends · ₹{audienceRate}/pass)
+                        </span>
+                      )}
+                    </p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = Math.max(chosenCategory === "Audience" ? 1 : 0, audienceCount - 1);
+                          setAudienceCount(next);
+                          setCompanionOption(
+                            next === 0 ? "No, I'm coming alone." : next === 1 ? "Yes, +1" : next === 2 ? "Yes, +2" : "More than +2"
+                          );
+                        }}
+                        disabled={audienceCount <= (chosenCategory === "Audience" ? 1 : 0)}
+                        className="w-6 h-6 rounded-full bg-muted flex items-center justify-center text-xs font-bold hover:bg-muted/80 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-label="Decrease audience tickets"
+                      >
+                        -
+                      </button>
+                      <span className="text-xs font-semibold text-foreground w-4 text-center tabular-nums">
+                        {audienceCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = Math.min(10, audienceCount + 1);
+                          setAudienceCount(next);
+                          setCompanionOption(
+                            next === 0 ? "No, I'm coming alone." : next === 1 ? "Yes, +1" : next === 2 ? "Yes, +2" : "More than +2"
+                          );
+                        }}
+                        className="w-6 h-6 rounded-full bg-muted flex items-center justify-center text-xs font-bold hover:bg-muted/80 cursor-pointer"
+                        aria-label="Increase audience tickets"
+                      >
+                        +
+                      </button>
                     </div>
-                    <span className="text-sm font-bold text-foreground">
-                      ₹{audienceCount * audienceRate}
-                    </span>
                   </div>
-                )}
+                  <span className="text-sm font-bold text-foreground">
+                    ₹{audienceCount * audienceRate}
+                  </span>
+                </div>
 
                 {/* Subtotals & Fees */}
                 <div className="flex items-center justify-between pt-3 text-xs text-muted-foreground">

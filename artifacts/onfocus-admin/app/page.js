@@ -70,6 +70,7 @@ export default function AdminPage() {
   const [bookings, setBookings] = useState([]);
   const [bookingsSummary, setBookingsSummary] = useState(null);
   const [isLoadingBookings, setIsLoadingBookings] = useState(false);
+  const [lastBookingsSync, setLastBookingsSync] = useState(null);
   const [selectedBooking, setSelectedBooking] = useState(null);
 
   // Event Modal states
@@ -201,8 +202,8 @@ export default function AdminPage() {
   }, []);
 
   // 5. Fetch Ticket Sales & Bookings
-  const loadBookings = useCallback(async () => {
-    setIsLoadingBookings(true);
+  const loadBookings = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingBookings(true);
     try {
       const res = await fetchBookings({}, adminToken);
       if (res && Array.isArray(res.bookings)) {
@@ -211,10 +212,11 @@ export default function AdminPage() {
       if (res && res.summary) {
         setBookingsSummary(res.summary);
       }
+      setLastBookingsSync(Date.now());
     } catch (err) {
-      console.error("Failed to load bookings:", err);
+      if (!silent) console.error("Failed to load bookings:", err);
     } finally {
-      setIsLoadingBookings(false);
+      if (!silent) setIsLoadingBookings(false);
     }
   }, [adminToken]);
 
@@ -224,9 +226,19 @@ export default function AdminPage() {
       loadEvents();
       loadCategories();
       loadCoupons();
-      loadBookings();
+      loadBookings(false);
     }
   }, [isAuthenticated, loadEvents, loadCategories, loadCoupons, loadBookings]);
+
+  // Live auto-refresh every 5 seconds while viewing Ticket Sales & Data
+  useEffect(() => {
+    if (!isAuthenticated || activeTab !== "sales") return;
+    loadBookings(true);
+    const interval = setInterval(() => {
+      loadBookings(true);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated, activeTab, loadBookings]);
 
   // Handle Login Success
   const handleLoginSuccess = (user, token) => {
@@ -513,7 +525,7 @@ export default function AdminPage() {
                 : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
                 }`}
             >
-              Ticket Sales & Data ({paidBookingsCount})
+              Ticket Sales & Data ({bookings.length})
             </button>
           </div>
         </div>
@@ -780,7 +792,8 @@ export default function AdminPage() {
               summary={bookingsSummary}
               events={events}
               isLoading={isLoadingBookings}
-              onRefresh={loadBookings}
+              lastSyncedAt={lastBookingsSync}
+              onRefresh={() => loadBookings(false)}
               onViewDetails={(booking) => setSelectedBooking(booking)}
             />
           </div>

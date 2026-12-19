@@ -89,6 +89,136 @@ function verifyRazorpaySignature(
 }
 
 // -----------------------------------------------------------------------------
+// POST /api/payments/save-registration
+// Saves registrant form data immediately to DB when clicking Continue (before payment)
+// -----------------------------------------------------------------------------
+router.post("/save-registration", async (req: Request, res: Response): Promise<void> => {
+  await ensureEventBookingsTable();
+
+  try {
+    const idempotencyKey =
+      (req.headers["x-idempotency-key"] || req.headers["idempotency-key"] || req.body.idempotencyKey) as string;
+
+    if (!idempotencyKey || typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
+      res.status(400).json({ error: "Idempotency key is required to save registration." });
+      return;
+    }
+
+    const {
+      eventId,
+      eventTitle,
+      ticketType,
+      customerName,
+      customerEmail,
+      customerPhone,
+      city,
+      performanceType,
+      companionOption,
+      performerCount = ticketType === "Performer" ? 1 : 0,
+      audienceCount = 0,
+      attendedBefore,
+      amount = 0,
+    } = req.body;
+
+    if (!eventId || !eventTitle || !ticketType || !customerName || !customerPhone) {
+      res.status(400).json({
+        error: "Missing required registration details: eventId, eventTitle, ticketType, customerName, customerPhone are required.",
+      });
+      return;
+    }
+
+    const cleanAmount = Math.max(0, Number(amount) || 0);
+    const cleanPerformerCount = Number(performerCount) || 0;
+    const cleanAudienceCount = Number(audienceCount) || 0;
+    const cleanPerfType = ticketType === "Performer" ? performanceType || "" : "";
+
+    const existingRows = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(eq(eventBookingsTable.idempotencyKey, idempotencyKey))
+      .limit(1);
+
+    if (existingRows.length > 0) {
+      const existing = existingRows[0];
+      if (existing.status === "paid") {
+        res.status(200).json({
+          success: true,
+          alreadyPaid: true,
+          ticketCode: existing.ticketCode,
+          booking: existing,
+        });
+        return;
+      }
+
+      const [updated] = await db
+        .update(eventBookingsTable)
+        .set({
+          eventId: String(eventId),
+          eventTitle,
+          ticketType,
+          customerName: String(customerName).trim(),
+          customerEmail: customerEmail ? String(customerEmail).trim() : "",
+          customerPhone: String(customerPhone).trim(),
+          city: city ? String(city).trim() : "",
+          performanceType: cleanPerfType,
+          companionOption: companionOption || "",
+          performerCount: cleanPerformerCount,
+          audienceCount: cleanAudienceCount,
+          attendedBefore: attendedBefore ? String(attendedBefore) : null,
+          amount: cleanAmount,
+          status: existing.razorpayOrderId ? existing.status : "submitted",
+          updatedAt: new Date(),
+        })
+        .where(eq(eventBookingsTable.id, existing.id))
+        .returning();
+
+      res.status(200).json({
+        success: true,
+        updated: true,
+        ticketCode: updated.ticketCode,
+        booking: updated,
+      });
+      return;
+    }
+
+    const ticketCode = `OF-${Math.floor(100000 + Math.random() * 900000)}`;
+    const [created] = await db
+      .insert(eventBookingsTable)
+      .values({
+        idempotencyKey,
+        eventId: String(eventId),
+        eventTitle,
+        ticketType,
+        customerName: String(customerName).trim(),
+        customerEmail: customerEmail ? String(customerEmail).trim() : "",
+        customerPhone: String(customerPhone).trim(),
+        city: city ? String(city).trim() : "",
+        performanceType: cleanPerfType,
+        companionOption: companionOption || "",
+        performerCount: cleanPerformerCount,
+        audienceCount: cleanAudienceCount,
+        attendedBefore: attendedBefore ? String(attendedBefore) : null,
+        amount: cleanAmount,
+        currency: "INR",
+        discountAmount: 0,
+        couponCode: null,
+        status: "submitted",
+        ticketCode,
+      })
+      .returning();
+
+    res.status(201).json({
+      success: true,
+      ticketCode: created.ticketCode,
+      booking: created,
+    });
+  } catch (err: any) {
+    console.error("Save registration error:", err);
+    res.status(500).json({ error: err?.message || "Failed to save registration details." });
+  }
+});
+
+// -----------------------------------------------------------------------------
 // POST /api/payments/create-order
 // Creates a Razorpay Order with Idempotency Key support for Performer & Audience Tickets
 // -----------------------------------------------------------------------------
@@ -140,34 +270,40 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       .where(eq(eventBookingsTable.idempotencyKey, idempotencyKey))
       .limit(1);
 
+    let existingRecord: EventBooking | null = null;
     if (existingBookings.length > 0) {
-      const existing = existingBookings[0];
+      existingRecord = existingBookings[0];
 
       // If already paid, return confirmed booking without recharging
-      if (existing.status === "paid") {
+      if (existingRecord.status === "paid") {
         res.status(200).json({
           success: true,
           alreadyPaid: true,
-          isFree: existing.amount === 0,
-          ticketCode: existing.ticketCode,
-          booking: existing,
+          isFree: existingRecord.amount === 0,
+          ticketCode: existingRecord.ticketCode,
+          booking: existingRecord,
           message: "Ticket is already confirmed and paid for this request.",
         });
         return;
       }
 
-      // If order already created in Razorpay, return existing order details
-      if (existing.razorpayOrderId) {
+      // If order already created in Razorpay and pricing/quantities haven't changed, replay order
+      if (
+        existingRecord.razorpayOrderId &&
+        existingRecord.amount === totalAmount &&
+        (existingRecord.couponCode || null) === verifiedCouponCode &&
+        existingRecord.audienceCount === Number(audienceCount)
+      ) {
         const { keyId } = getRazorpayCredentials();
         res.status(200).json({
           success: true,
           idempotentReplay: true,
-          orderId: existing.razorpayOrderId,
-          amount: existing.amount * 100, // paise
-          currency: existing.currency,
+          orderId: existingRecord.razorpayOrderId,
+          amount: existingRecord.amount * 100, // paise
+          currency: existingRecord.currency,
           key: keyId,
-          ticketCode: existing.ticketCode,
-          bookingId: existing.id,
+          ticketCode: existingRecord.ticketCode,
+          bookingId: existingRecord.id,
         });
         return;
       }
@@ -196,36 +332,87 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
 
       verifiedDiscountAmount = couponCheck.discountAmount;
       totalAmount = couponCheck.finalTotal;
+
+      // Re-check replay after coupon discount calculation in case amount matches
+      if (
+        existingRecord &&
+        existingRecord.razorpayOrderId &&
+        existingRecord.amount === totalAmount &&
+        (existingRecord.couponCode || null) === verifiedCouponCode &&
+        existingRecord.audienceCount === Number(audienceCount)
+      ) {
+        const { keyId } = getRazorpayCredentials();
+        res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          orderId: existingRecord.razorpayOrderId,
+          amount: existingRecord.amount * 100,
+          currency: existingRecord.currency,
+          key: keyId,
+          ticketCode: existingRecord.ticketCode,
+          bookingId: existingRecord.id,
+        });
+        return;
+      }
     }
 
-    const ticketCode = `OF-${Math.floor(100000 + Math.random() * 900000)}`;
+    const ticketCode = existingRecord?.ticketCode || `OF-${Math.floor(100000 + Math.random() * 900000)}`;
 
     // 2. Handle Free Tickets / 0 Amount RSVP
     if (totalAmount === 0) {
-      const [freeBooking] = await db
-        .insert(eventBookingsTable)
-        .values({
-          idempotencyKey,
-          eventId: String(eventId),
-          eventTitle,
-          ticketType,
-          customerName,
-          customerEmail: customerEmail || "",
-          customerPhone,
-          city: city || "",
-          performanceType: ticketType === "Performer" ? performanceType || "" : "",
-          companionOption: companionOption || "",
-          performerCount: Number(performerCount) || 0,
-          audienceCount: Number(audienceCount) || 0,
-          attendedBefore: attendedBefore ? String(attendedBefore) : null,
-          amount: 0,
-          currency: "INR",
-          discountAmount: verifiedDiscountAmount,
-          couponCode: verifiedCouponCode,
-          status: "paid", // Instantly confirmed for free entry
-          ticketCode,
-        })
-        .returning();
+      let freeBooking: EventBooking;
+      if (existingRecord) {
+        const [updated] = await db
+          .update(eventBookingsTable)
+          .set({
+            eventId: String(eventId),
+            eventTitle,
+            ticketType,
+            customerName,
+            customerEmail: customerEmail || "",
+            customerPhone,
+            city: city || "",
+            performanceType: ticketType === "Performer" ? performanceType || "" : "",
+            companionOption: companionOption || "",
+            performerCount: Number(performerCount) || 0,
+            audienceCount: Number(audienceCount) || 0,
+            attendedBefore: attendedBefore ? String(attendedBefore) : null,
+            amount: 0,
+            discountAmount: verifiedDiscountAmount,
+            couponCode: verifiedCouponCode,
+            status: "paid",
+            updatedAt: new Date(),
+          })
+          .where(eq(eventBookingsTable.id, existingRecord.id))
+          .returning();
+        freeBooking = updated;
+      } else {
+        const [inserted] = await db
+          .insert(eventBookingsTable)
+          .values({
+            idempotencyKey,
+            eventId: String(eventId),
+            eventTitle,
+            ticketType,
+            customerName,
+            customerEmail: customerEmail || "",
+            customerPhone,
+            city: city || "",
+            performanceType: ticketType === "Performer" ? performanceType || "" : "",
+            companionOption: companionOption || "",
+            performerCount: Number(performerCount) || 0,
+            audienceCount: Number(audienceCount) || 0,
+            attendedBefore: attendedBefore ? String(attendedBefore) : null,
+            amount: 0,
+            currency: "INR",
+            discountAmount: verifiedDiscountAmount,
+            couponCode: verifiedCouponCode,
+            status: "paid", // Instantly confirmed for free entry
+            ticketCode,
+          })
+          .returning();
+        freeBooking = inserted;
+      }
 
       if (verifiedCouponCode) {
         await incrementCouponUsage(verifiedCouponCode);
@@ -243,13 +430,16 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
     // 3. Paid Ticket: Call Razorpay API to create Order
     const { keyId, authHeader } = getRazorpayCredentials();
     const amountInPaise = Math.round(totalAmount * 100);
+    const rzpIdempotencyHeader = existingRecord?.razorpayOrderId
+      ? `${idempotencyKey}-${amountInPaise}`
+      : idempotencyKey;
 
     const rzpResponse = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: authHeader,
-        "X-Razorpay-Idempotency-Key": idempotencyKey,
+        "X-Razorpay-Idempotency-Key": rzpIdempotencyHeader,
       },
       body: JSON.stringify({
         amount: amountInPaise,
@@ -276,32 +466,62 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
 
     const rzpOrder: any = await rzpResponse.json();
 
-    // 4. Save Booking record with created Razorpay order
-    const [booking] = await db
-      .insert(eventBookingsTable)
-      .values({
-        idempotencyKey,
-        eventId: String(eventId),
-        eventTitle,
-        ticketType,
-        customerName,
-        customerEmail: customerEmail || "",
-        customerPhone,
-        city: city || "",
-        performanceType: ticketType === "Performer" ? performanceType || "" : "",
-        companionOption: companionOption || "",
-        performerCount: Number(performerCount) || 0,
-        audienceCount: Number(audienceCount) || 0,
-        attendedBefore: attendedBefore ? String(attendedBefore) : null,
-        amount: totalAmount,
-        currency: "INR",
-        discountAmount: verifiedDiscountAmount,
-        couponCode: verifiedCouponCode,
-        razorpayOrderId: rzpOrder.id,
-        status: "created",
-        ticketCode,
-      })
-      .returning();
+    // 4. Save or Update Booking record with created Razorpay order
+    let booking: EventBooking;
+    if (existingRecord) {
+      const [updated] = await db
+        .update(eventBookingsTable)
+        .set({
+          eventId: String(eventId),
+          eventTitle,
+          ticketType,
+          customerName,
+          customerEmail: customerEmail || "",
+          customerPhone,
+          city: city || "",
+          performanceType: ticketType === "Performer" ? performanceType || "" : "",
+          companionOption: companionOption || "",
+          performerCount: Number(performerCount) || 0,
+          audienceCount: Number(audienceCount) || 0,
+          attendedBefore: attendedBefore ? String(attendedBefore) : null,
+          amount: totalAmount,
+          discountAmount: verifiedDiscountAmount,
+          couponCode: verifiedCouponCode,
+          razorpayOrderId: rzpOrder.id,
+          status: "created",
+          updatedAt: new Date(),
+        })
+        .where(eq(eventBookingsTable.id, existingRecord.id))
+        .returning();
+      booking = updated;
+    } else {
+      const [inserted] = await db
+        .insert(eventBookingsTable)
+        .values({
+          idempotencyKey,
+          eventId: String(eventId),
+          eventTitle,
+          ticketType,
+          customerName,
+          customerEmail: customerEmail || "",
+          customerPhone,
+          city: city || "",
+          performanceType: ticketType === "Performer" ? performanceType || "" : "",
+          companionOption: companionOption || "",
+          performerCount: Number(performerCount) || 0,
+          audienceCount: Number(audienceCount) || 0,
+          attendedBefore: attendedBefore ? String(attendedBefore) : null,
+          amount: totalAmount,
+          currency: "INR",
+          discountAmount: verifiedDiscountAmount,
+          couponCode: verifiedCouponCode,
+          razorpayOrderId: rzpOrder.id,
+          status: "created",
+          ticketCode,
+        })
+        .returning();
+      booking = inserted;
+    }
 
     res.status(200).json({
       success: true,
