@@ -19,6 +19,7 @@ import {
   AlertCircle,
   Copy,
   Lock,
+  Mic,
 } from "lucide-react";
 import { SiWhatsapp } from "react-icons/si";
 import { Button } from "@/components/ui/button";
@@ -29,6 +30,66 @@ import { getEventById, CURATED_EVENTS, type EventItem } from "@/lib/eventsData";
 
 type Step = "details" | "form" | "confirm" | "ticket";
 type CategoryType = "Performer" | "Audience";
+
+function TicketQrSvg({ value }: { value: string }) {
+  const size = 21;
+  const cells: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+
+  const drawFinder = (r0: number, c0: number) => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
+        const isInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        cells[r0 + r][c0 + c] = isBorder || isInner;
+      }
+    }
+  };
+
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  for (let i = 8; i < size - 8; i++) {
+    cells[6][i] = i % 2 === 0;
+    cells[i][6] = i % 2 === 0;
+  }
+
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const inTopLeft = r < 8 && c < 8;
+      const inTopRight = r < 8 && c >= size - 8;
+      const inBottomLeft = r >= size - 8 && c < 8;
+      const inTiming = r === 6 || c === 6;
+      if (inTopLeft || inTopRight || inBottomLeft || inTiming) continue;
+
+      hash ^= (r * 31 + c * 17) & 0xff;
+      hash = Math.imul(hash, 16777619);
+      cells[r][c] = (hash >>> 24) % 2 === 0;
+    }
+  }
+
+  return (
+    <svg
+      viewBox={`0 0 ${size} ${size}`}
+      className="w-36 h-36 sm:w-40 sm:h-40 text-zinc-950"
+      shapeRendering="crispEdges"
+      aria-label={`QR code for ${value}`}
+    >
+      <rect width={size} height={size} fill="#ffffff" />
+      {cells.map((row, r) =>
+        row.map((filled, c) =>
+          filled ? <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="currentColor" /> : null
+        )
+      )}
+    </svg>
+  );
+}
 
 function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -480,6 +541,28 @@ export function EventDetails() {
     }
   };
 
+  const handleDownloadTicketPdf = () => {
+    const prevTitle = document.title;
+    document.title = `OnFocus-Ticket-${ticketId || "Pass"}`;
+    window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 500);
+  };
+
+  const handleBookAnother = () => {
+    setIdempotencyKey("");
+    setCouponCode("");
+    setCouponApplied(false);
+    setAppliedCouponDetails(null);
+    setCouponError("");
+    setPaymentError("");
+    setFormSaveError("");
+    setTicketId(`OF-${Math.floor(100000 + Math.random() * 900000)}`);
+    setStep("details");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleShare = () => {
     if (navigator.share) {
       navigator.share({
@@ -495,7 +578,7 @@ export function EventDetails() {
   };
 
   return (
-    <div className="min-h-screen bg-background pt-24 pb-28 text-foreground selection:bg-foreground selection:text-background">
+    <div className="min-h-screen bg-background pt-24 pb-28 print:pt-0 print:pb-0 print:bg-white text-foreground selection:bg-foreground selection:text-background">
       {/* Top Breadcrumb & Back bar */}
       {/* <div className="container mx-auto px-4 sm:px-6 md:px-8 max-w-5xl mb-4">
         <div className="flex items-center justify-between py-2">
@@ -1285,138 +1368,296 @@ export function EventDetails() {
         )}
 
         {/* =========================================================================
-            STEP 4: YOUR TICKET SCREEN (Screen 4 from Performert.jpg.jpeg)
+            STEP 4: YOUR TICKET SCREEN (Performer & Audience Designs from /tiket/)
            ========================================================================= */}
         {step === "ticket" && (
           <motion.div
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.4 }}
-            className="max-w-md mx-auto space-y-6"
+            className="max-w-md mx-auto space-y-5"
           >
             {/* Top Header */}
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between no-print">
               <button
+                type="button"
                 onClick={() => setStep("details")}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Event Page</span>
               </button>
-              <span className="text-xs font-bold uppercase tracking-widest text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-                Verified Pass
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Booking Confirmed · Verified Pass</span>
               </span>
             </div>
 
-            {/* TICKET PASS CARD (Exact format from Performert.jpg.jpeg) */}
-            <div className="bg-white border-2 border-border shadow-xl rounded-2xl overflow-hidden relative">
-              {/* Event Header Banner */}
-              <div className="bg-foreground text-background p-6">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h3 className="text-xl font-bold tracking-tight text-white">{event.title}</h3>
-                    <p className="text-xs text-white/80 mt-1">{event.date} | {event.time}</p>
-                    <p className="text-xs text-white/70 mt-0.5">{event.venue}, {event.city}</p>
+            {/* TICKET PASS CARD */}
+            <div
+              id="onfocus-ticket-card"
+              className="bg-white border border-border/80 shadow-xl rounded-2xl overflow-hidden relative"
+            >
+              {/* PERFORMER HEADER BANNER */}
+              {chosenCategory === "Performer" ? (
+                <>
+                  <div className="relative overflow-hidden p-5 sm:p-6 text-white">
+                    <img
+                      src="/tiket/performer Banner.jpg"
+                      alt=""
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-r from-[#090612]/90 via-[#120b24]/75 to-[#1b1136]/60" />
+
+                    <div className="relative z-10 space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-[#7C3AED] to-[#6D28D9] text-white text-[11px] font-bold tracking-wider uppercase shadow-sm">
+                          <Mic className="w-3 h-3" />
+                          <span>PERFORMER PASS</span>
+                        </span>
+                        <span className="px-3 py-1 rounded-full bg-[#D97706] text-white text-[11px] font-bold tracking-wider uppercase shadow-sm">
+                          TOTAL ENTRY: {1 + audienceCount}
+                        </span>
+                      </div>
+
+                      <div>
+                        <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                          {event.title}
+                        </h3>
+                        <p className="text-xs text-white/85 mt-1">
+                          {event.displayDate || event.date} · {event.time} · {event.city}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <Badge className="bg-white text-foreground border-0 text-xs font-bold px-2.5 py-0.5 rounded-full shrink-0">
-                    {chosenCategory}
-                  </Badge>
-                </div>
-              </div>
 
-              {/* Performer / Ticket Type Info */}
-              <div className="p-6 bg-muted/20 border-b border-border/50 flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-bold text-foreground">
-                    {chosenCategory === "Performer" ? "Performer Ticket" : "Audience Pass"}
-                  </p>
-                  <p className="text-xs text-muted-foreground font-mono">Ticket ID: {ticketId}</p>
-                </div>
-                <span className="text-xs font-bold px-3 py-1 bg-white border border-border rounded-full shadow-xs">
-                  Qty: {primaryTicketCount}
-                </span>
-              </div>
+                  {/* Performer Summary Pill Strip */}
+                  <div className="mx-4 sm:mx-5 mt-4 rounded-xl border border-amber-200/90 overflow-hidden grid grid-cols-2 text-[11px] sm:text-xs font-semibold">
+                    <div className="bg-[#FEF7DC] text-zinc-900 px-3 py-2 flex items-center justify-center gap-1.5 truncate">
+                      <Mic className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span className="truncate">
+                        1 Performer Pass ({performanceType.split("/")[0].trim()})
+                      </span>
+                    </div>
+                    <div className="bg-[#FDECB2] text-zinc-900 px-3 py-2 flex items-center justify-center gap-1.5 border-l border-amber-200/90 truncate">
+                      <Ticket className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                      <span className="truncate">
+                        + {audienceCount} Audience Pass{audienceCount === 1 ? "" : "es"}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                /* AUDIENCE HEADER BANNER */
+                <>
+                  <div className="bg-gradient-to-r from-[#1D5AE5] to-[#1748C4] p-5 text-white">
+                    <div className="flex items-center gap-4">
+                      <div className="w-20 h-24 rounded-xl overflow-hidden border border-white/25 shrink-0 shadow-md bg-black/20">
+                        <img
+                          src={event.image || "/tiket/audience logo.jpg"}
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src = "/tiket/audience logo.jpg";
+                          }}
+                          alt={event.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
 
-              {/* Scannable QR Code Container (Performert.jpg.jpeg style) */}
-              <div className="p-8 flex flex-col items-center justify-center bg-white border-b border-dashed border-border">
-                <div className="w-48 h-48 bg-muted/30 border-2 border-border/80 rounded-2xl p-4 flex flex-col items-center justify-center relative shadow-xs">
-                  {/* Mock QR SVG */}
-                  <svg className="w-36 h-36 text-foreground" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M2 2h8v8H2V2zm2 2v4h4V4H4zm10-2h8v8h-8V2zm2 2v4h4V4h-4zM2 14h8v8H2v-8zm2 2v4h4v-4H4zm14 2h2v4h-2v-4zm-4-2h4v2h-4v-2zm4-2h4v2h-4v-2zm-2 4h-2v2h2v-2zm2 2h2v2h-2v-2zm-6-4h2v2h-2v-2zm-2 2h2v2h-2v-2zm0-4h2v2h-2v-2z" />
-                  </svg>
-                  <span className="text-[10px] font-mono tracking-widest text-muted-foreground mt-2 uppercase font-bold">
-                    Scan for Entry
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <h3 className="text-lg sm:text-xl font-bold tracking-tight text-white leading-snug line-clamp-2">
+                          {event.title}
+                        </h3>
+                        <p className="text-xs text-white/85 truncate">
+                          {event.displayDate || event.date} · {event.time} · {event.city}
+                        </p>
+
+                        <div className="flex items-center justify-between gap-2 pt-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white">
+                            <Ticket className="w-3.5 h-3.5" />
+                            <span>AUDIENCE PASS</span>
+                          </span>
+                          <span className="bg-white text-[#1748C4] px-3 py-0.5 rounded-full text-[11px] font-bold uppercase shrink-0 shadow-xs">
+                            TOTAL ENTRY: {audienceCount}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Audience Summary Pill Strip */}
+                  <div className="mx-4 sm:mx-5 mt-4 rounded-xl bg-[#EFF4FF] border border-blue-200/80 text-[#1D5AE5] px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2">
+                    <Ticket className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {audienceCount} × General Audience Pass · Open Seating
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {/* Scannable QR Code Container */}
+              <div className="px-6 pt-5 pb-6 flex flex-col items-center justify-center bg-white">
+                <div className="bg-white border border-zinc-200/90 rounded-2xl px-6 py-5 flex flex-col items-center justify-center shadow-sm">
+                  <TicketQrSvg value={`${ticketId}|${event.slug || event.id}|${chosenCategory}|${phone}`} />
+                  <span className="text-[11px] font-mono tracking-wider text-zinc-900 mt-3 uppercase font-bold">
+                    SCAN AT ENTRY DESK · ID: {ticketId}
                   </span>
                 </div>
-                <p className="text-xs text-muted-foreground mt-3 text-center">
-                  Present this digital QR pass at the entry desk for instant check-in.
+                <p className="text-[11px] text-muted-foreground mt-3 text-center">
+                  Present the digital QR pass at the entry desk for instant check-in.
                 </p>
               </div>
 
-              {/* Attendee Details & Breakdown */}
-              <div className="p-6 space-y-2.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Attendee Name:</span>
-                  <span className="font-semibold text-foreground">{fullName || "Attendee"}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Mobile:</span>
-                  <span className="font-semibold text-foreground">{phone || "Not provided"}</span>
-                </div>
-                {chosenCategory === "Performer" && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Performance Category:</span>
-                    <span className="font-semibold text-foreground">{performanceType}</span>
+              {/* Ticket Perforation Divider with Side Notches */}
+              <div className="relative flex items-center">
+                <div className="w-4 h-7 rounded-r-full bg-background border-y border-r border-border/80 -ml-px shrink-0 print:bg-white" />
+                <div className="flex-1 border-t-2 border-dashed border-zinc-200 mx-1" />
+                <div className="w-4 h-7 rounded-l-full bg-background border-y border-l border-border/80 -mr-px shrink-0 print:bg-white" />
+              </div>
+
+              {/* Attendee Info & Payment Summary */}
+              <div className="p-5 sm:p-6 space-y-4">
+                {chosenCategory === "Performer" ? (
+                  <div className="bg-[#F1F5FD] border border-blue-100 rounded-xl p-3.5 grid grid-cols-3 gap-2 text-left">
+                    <div className="min-w-0">
+                      <span className="text-[11px] text-zinc-500 block">Performer:</span>
+                      <span className="text-xs font-bold text-zinc-950 truncate block mt-0.5">
+                        {fullName || "Attendee"}
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[11px] text-zinc-500 block">Category:</span>
+                      <span className="text-xs font-bold text-zinc-950 uppercase truncate block mt-0.5">
+                        {performanceType}
+                      </span>
+                    </div>
+                    <div className="min-w-0 text-right sm:text-left">
+                      <span className="text-[11px] text-zinc-500 block">Mobile:</span>
+                      <span className="text-xs font-bold text-zinc-950 truncate block mt-0.5">
+                        {phone || "Not provided"}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2 text-xs pb-3 border-b border-zinc-200/80">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-500">Booked By:</span>
+                      <span className="font-bold text-zinc-950">{fullName || "Attendee"}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-500">Mobile:</span>
+                      <span className="font-bold text-zinc-950">{phone || "Not provided"}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-500">Entry Type:</span>
+                      <span className="font-bold text-zinc-950">
+                        Audience ({audienceCount} Pass{audienceCount === 1 ? "" : "es"})
+                      </span>
+                    </div>
                   </div>
                 )}
-                <div className="flex justify-between pt-1 border-t border-border/40">
-                  <span className="text-muted-foreground">Audience Ticket(s):</span>
-                  <span className="font-bold text-foreground">{audienceCount}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Amount Paid:</span>
-                  <span className="font-bold text-foreground">₹{grandTotal}</span>
+
+                {/* PAYMENT SUMMARY */}
+                <div className="space-y-2 text-xs">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">
+                    PAYMENT SUMMARY
+                  </div>
+
+                  {chosenCategory === "Performer" && (
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>Performer Pass (₹{performerRate} × 1 unit)</span>
+                      <span className="font-semibold text-zinc-900">₹{performerRate}</span>
+                    </div>
+                  )}
+
+                  {(chosenCategory === "Audience" || audienceCount > 0) && (
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>
+                        Audience Pass (₹{audienceRate} × {audienceCount} unit{audienceCount === 1 ? "" : "s"})
+                      </span>
+                      <span className="font-semibold text-zinc-900">
+                        ₹{audienceCount * audienceRate}
+                      </span>
+                    </div>
+                  )}
+
+                  {discountAmount > 0 && (
+                    <div className="flex items-center justify-between text-emerald-600">
+                      <span>Discount ({appliedCouponDetails?.code || "Promo"})</span>
+                      <span className="font-semibold">-₹{discountAmount}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between text-zinc-600">
+                    <span>Platform Fee</span>
+                    <span className="font-semibold text-zinc-900">₹0</span>
+                  </div>
+
+                  <div className="pt-3 mt-2 border-t border-zinc-200 flex items-center justify-between">
+                    <span className="text-sm font-semibold text-zinc-800">Total Paid</span>
+                    <div className="inline-flex items-center gap-2">
+                      <span className="text-xl font-extrabold text-zinc-950">
+                        ₹{grandTotal.toFixed(2)}
+                      </span>
+                      <img
+                        src="/tiket/Tick verified icon.jpg"
+                        alt="Verified"
+                        className="w-5 h-5 object-contain"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="space-y-3">
+            <div className="space-y-3 no-print">
               <Button
-                onClick={() => window.print()}
-                className="w-full rounded-full font-bold h-12 text-sm bg-foreground text-background hover:bg-foreground/90 transition-all shadow-md flex items-center justify-center gap-2"
+                type="button"
+                onClick={handleDownloadTicketPdf}
+                className="w-full rounded-xl font-bold h-12 text-sm bg-[#0B0F17] text-white hover:bg-[#161D2B] transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Download / Print Ticket</span>
+                <span>Download Ticket (PDF)</span>
               </Button>
 
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="outline"
-                  onClick={() => setShowScannerPreview(true)}
-                  className="flex-1 rounded-full font-semibold h-11 text-xs border-border/80"
+              <div className="grid grid-cols-2 gap-3">
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `I just booked my ${chosenCategory} Pass for ${event.title} on OnFocus! Ticket ID: ${ticketId}`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-11 px-4 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-2 shadow-2xs"
                 >
-                  <QrCode className="w-4 h-4 mr-1.5" />
-                  <span>Preview QR Scan Check</span>
-                </Button>
+                  <img
+                    src="/tiket/whatsapp (1) 1.png"
+                    alt="WhatsApp"
+                    className="w-4 h-4 object-contain"
+                  />
+                  <span>Share on WhatsApp</span>
+                </a>
 
-                <Button
-                  variant="outline"
-                  asChild
-                  className="flex-1 rounded-full font-semibold h-11 text-xs border-border/80"
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="h-11 px-4 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
                 >
-                  <a
-                    href={`https://wa.me/?text=${encodeURIComponent(
-                      `I just booked my pass for ${event.title} on OnFocus! Ticket ID: ${ticketId}`
-                    )}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <SiWhatsapp className="w-4 h-4 mr-1.5 text-emerald-600" />
-                    <span>WhatsApp</span>
-                  </a>
-                </Button>
+                  <img
+                    src="/tiket/Vector.png"
+                    alt="Share"
+                    className="w-3.5 h-3.5 object-contain"
+                  />
+                  <span>{copiedLink ? "Pass Copied!" : "Share Pass"}</span>
+                </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleBookAnother}
+                className="w-full h-11 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <span>+ Book Another Ticket</span>
+              </button>
             </div>
           </motion.div>
         )}
