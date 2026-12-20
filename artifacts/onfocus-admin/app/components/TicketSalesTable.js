@@ -363,6 +363,8 @@ export default function TicketSalesTable({
                   const discountAmount = b.discountAmount ?? b.discount_amount ?? 0;
                   const couponCode = b.couponCode || b.coupon_code;
                   const status = (b.status || "created").toLowerCase();
+                  const checkedIn = Boolean(b.checkedIn ?? b.checked_in);
+                  const checkedInAt = b.checkedInAt || b.checked_in_at;
                   const createdAt = b.createdAt || b.created_at;
 
                   return (
@@ -476,6 +478,13 @@ export default function TicketSalesTable({
                             ? "Form Submitted"
                             : "Payment Initiated"}
                         </span>
+                        {checkedIn && (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                              Entered · {formatDate(checkedInAt)}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* View Details */}

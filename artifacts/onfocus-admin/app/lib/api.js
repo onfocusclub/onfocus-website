@@ -210,6 +210,79 @@ export async function fetchBookings(params = {}, token) {
 }
 
 // -----------------------------------------------------------------------------
+// QR Scanner & Ticket Check-in APIs
+// -----------------------------------------------------------------------------
+function resolveAdminToken(explicitToken) {
+  if (explicitToken) return explicitToken;
+  if (typeof window !== "undefined") {
+    return localStorage.getItem("onfocus_admin_token");
+  }
+  return null;
+}
+
+export async function scanTicketQr(qrData, token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(`${API_BASE}/api/payments/scan`, {
+    method: "POST",
+    headers: getAuthHeaders(authToken),
+    body: JSON.stringify({ qrData }),
+  });
+  return await safeJson(res, "Failed to verify ticket QR code");
+}
+
+export async function markTicketEntered(ticketCode, token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(
+    `${API_BASE}/api/payments/check-in/${encodeURIComponent(String(ticketCode || "").trim())}`,
+    {
+      method: "POST",
+      headers: getAuthHeaders(authToken),
+    }
+  );
+  return await safeJson(res, "Failed to mark ticket as entered");
+}
+
+// -----------------------------------------------------------------------------
+// Superadmin QR Staff Management APIs
+// -----------------------------------------------------------------------------
+export async function fetchAdminStaff(token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(`${API_BASE}/api/admin/staff`, {
+    headers: getAuthHeaders(authToken),
+  });
+  return await safeJson(res, "Failed to fetch QR admin accounts");
+}
+
+export async function createAdminStaff(staffData, token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(`${API_BASE}/api/admin/staff`, {
+    method: "POST",
+    headers: getAuthHeaders(authToken),
+    body: JSON.stringify(staffData),
+  });
+  return await safeJson(res, "Failed to create QR admin account");
+}
+
+export async function updateAdminStaff(id, staffData, token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(`${API_BASE}/api/admin/staff/${id}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(authToken),
+    body: JSON.stringify(staffData),
+  });
+  return await safeJson(res, "Failed to update QR admin account");
+}
+
+export async function deleteAdminStaff(id, token) {
+  const authToken = resolveAdminToken(token);
+  const res = await fetch(`${API_BASE}/api/admin/staff/${id}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(authToken),
+  });
+  return await safeJson(res, "Failed to delete QR admin account");
+}
+
+// -----------------------------------------------------------------------------
 // Cloudinary Image Upload from Device
 // -----------------------------------------------------------------------------
 export async function uploadEventImage(file, token) {
