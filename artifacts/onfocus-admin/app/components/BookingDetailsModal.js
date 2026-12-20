@@ -24,6 +24,9 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
   const razorpayPaymentId = booking.razorpayPaymentId || booking.razorpay_payment_id;
   const idempotencyKey = booking.idempotencyKey || booking.idempotency_key;
   const status = booking.status || "created";
+  const checkedIn = Boolean(booking.checkedIn ?? booking.checked_in);
+  const checkedInAt = booking.checkedInAt || booking.checked_in_at;
+  const checkedInBy = booking.checkedInBy || booking.checked_in_by;
   const createdAt = booking.createdAt || booking.created_at;
 
   const formatDateTime = (val) => {
@@ -122,6 +125,11 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
                     ? "Form Submitted (Awaiting Payment)"
                     : "Payment Initiated"}
                 </span>
+                {checkedIn && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-600 text-white">
+                    Entered · {formatDateTime(checkedInAt)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -214,6 +222,15 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
                 <span className="text-zinc-500">Idempotency Key:</span>
                 <span className="text-zinc-700 truncate max-w-[260px]">{idempotencyKey || "—"}</span>
               </div>
+              {checkedIn && (
+                <div className="flex justify-between gap-2 pt-2 border-t border-zinc-200/80 text-emerald-700 font-sans">
+                  <span>Gate Check-In:</span>
+                  <span className="font-semibold">
+                    Entered at {formatDateTime(checkedInAt)}
+                    {checkedInBy ? ` by ${checkedInBy}` : ""}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>

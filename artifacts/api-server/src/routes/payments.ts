@@ -1,9 +1,10 @@
 import { Router, type Request, type Response } from "express";
 import { Pool } from "pg";
 import crypto from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { db, eventBookingsTable, type EventBooking } from "@workspace/db";
 import { validateAndComputeCouponDiscount, incrementCouponUsage } from "./coupons";
+import { extractAdminFromRequest } from "./admin";
 
 const router = Router();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -37,17 +38,22 @@ async function ensureEventBookingsTable(): Promise<void> {
         razorpay_signature TEXT,
         status TEXT NOT NULL DEFAULT 'created',
         ticket_code TEXT NOT NULL,
+        checked_in BOOLEAN NOT NULL DEFAULT false,
+        checked_in_at TIMESTAMPTZ,
+        checked_in_by TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS attended_before TEXT;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in_by TEXT;
       CREATE INDEX IF NOT EXISTS idx_event_bookings_idempotency ON event_bookings(idempotency_key);
       CREATE INDEX IF NOT EXISTS idx_event_bookings_rzp_order ON event_bookings(razorpay_order_id);
     `);
     isTableInitialized = true;
   } catch (err) {
     console.warn("Could not ensure event_bookings table:", err);
-    isTableInitialized = true;
   }
 }
 
@@ -680,6 +686,7 @@ router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
     let totalRevenue = 0;
     let totalDiscountGiven = 0;
     let paidBookingsCount = 0;
+    let checkedInCount = 0;
     let pendingBookingsCount = 0;
     let failedBookingsCount = 0;
     let totalPerformers = 0;
@@ -706,6 +713,7 @@ router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
     for (const b of baseForSummary) {
       if (b.status === "paid") {
         paidBookingsCount += 1;
+        if (b.checkedIn) checkedInCount += 1;
         totalRevenue += b.amount || 0;
         totalDiscountGiven += b.discountAmount || 0;
         totalPerformers += b.performerCount || 0;
@@ -786,6 +794,7 @@ router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
       summary: {
         totalBookings: baseForSummary.length,
         paidBookingsCount,
+        checkedInCount,
         pendingBookingsCount,
         failedBookingsCount,
         totalRevenue,
@@ -802,6 +811,191 @@ router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Failed to fetch bookings list." });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// QR Scan Lookup & Entry Check-in Endpoints (Superadmin & QR Scanner Admins)
+// -----------------------------------------------------------------------------
+function extractTicketCodeFromQr(raw: string): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const fromJson = parsed?.ticketCode || parsed?.ticketId || parsed?.code;
+      if (fromJson) {
+        return String(fromJson).trim().toUpperCase();
+      }
+    } catch {
+      // Ignore malformed JSON and fall back to pattern matching
+    }
+  }
+
+  const ofMatch = trimmed.match(/\b(OF-[A-Z0-9]{4,16})\b/i);
+  if (ofMatch && ofMatch[1]) {
+    return ofMatch[1].toUpperCase();
+  }
+
+  return trimmed.toUpperCase();
+}
+
+async function handleScanLookup(req: Request, res: Response, rawCode: string): Promise<void> {
+  const admin = extractAdminFromRequest(req);
+  if (!admin) {
+    res.status(401).json({ error: "Unauthorized. Please sign in to scan tickets." });
+    return;
+  }
+
+  await ensureEventBookingsTable();
+  const ticketCode = extractTicketCodeFromQr(rawCode);
+  if (!ticketCode) {
+    res.status(400).json({ error: "Ticket QR code is required." });
+    return;
+  }
+
+  const [booking] = await db
+    .select()
+    .from(eventBookingsTable)
+    .where(eq(eventBookingsTable.ticketCode, ticketCode))
+    .limit(1);
+
+  if (!booking) {
+    res.status(404).json({
+      success: false,
+      valid: false,
+      ticketCode,
+      error: `No ticket found matching code "${ticketCode}".`,
+    });
+    return;
+  }
+
+  res.status(200).json({
+    success: true,
+    valid: booking.status === "paid",
+    ticketCode: booking.ticketCode,
+    alreadyEntered: Boolean(booking.checkedIn),
+    checkedIn: Boolean(booking.checkedIn),
+    checkedInAt: booking.checkedInAt,
+    checkedInBy: booking.checkedInBy,
+    booking,
+  });
+}
+
+router.get("/scan/:code", async (req: Request, res: Response): Promise<void> => {
+  try {
+    await handleScanLookup(req, res, String(req.params.code || ""));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to look up scanned QR ticket." });
+  }
+});
+
+router.post("/scan", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const raw = req.body?.qrData || req.body?.ticketCode || req.body?.code || "";
+    await handleScanLookup(req, res, String(raw));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to look up scanned QR ticket." });
+  }
+});
+
+router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const admin = extractAdminFromRequest(req);
+    if (!admin) {
+      res.status(401).json({ error: "Unauthorized. Please sign in to mark ticket entry." });
+      return;
+    }
+
+    await ensureEventBookingsTable();
+    const ticketCode = extractTicketCodeFromQr(String(req.params.ticketCode || ""));
+    if (!ticketCode) {
+      res.status(400).json({ error: "Valid ticket code is required." });
+      return;
+    }
+
+    const [booking] = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(eq(eventBookingsTable.ticketCode, ticketCode))
+      .limit(1);
+
+    if (!booking) {
+      res.status(404).json({ error: `No ticket found matching code "${ticketCode}".` });
+      return;
+    }
+
+    if (booking.status !== "paid") {
+      res.status(400).json({
+        error: `Ticket payment status is "${booking.status}". Only paid tickets can be marked entered.`,
+        booking,
+      });
+      return;
+    }
+
+    // Already marked entered -> preserve original entry timestamp & staff identity
+    if (booking.checkedIn) {
+      res.status(200).json({
+        success: true,
+        alreadyEntered: true,
+        markedEntered: false,
+        message: "Ticket has already been marked entered.",
+        checkedIn: true,
+        checkedInAt: booking.checkedInAt,
+        checkedInBy: booking.checkedInBy,
+        booking,
+      });
+      return;
+    }
+
+    const checkedInLabel = admin.name ? `${admin.name} (${admin.email})` : admin.email;
+    const entryTimestamp = new Date();
+
+    const [updated] = await db
+      .update(eventBookingsTable)
+      .set({
+        checkedIn: true,
+        checkedInAt: entryTimestamp,
+        checkedInBy: checkedInLabel,
+        updatedAt: entryTimestamp,
+      })
+      .where(and(eq(eventBookingsTable.id, booking.id), eq(eventBookingsTable.checkedIn, false)))
+      .returning();
+
+    if (!updated) {
+      // Handle rare concurrent check-in race: return already-recorded entry details
+      const [latest] = await db
+        .select()
+        .from(eventBookingsTable)
+        .where(eq(eventBookingsTable.id, booking.id))
+        .limit(1);
+
+      res.status(200).json({
+        success: true,
+        alreadyEntered: true,
+        markedEntered: false,
+        message: "Ticket has already been marked entered.",
+        checkedIn: Boolean(latest?.checkedIn),
+        checkedInAt: latest?.checkedInAt || entryTimestamp,
+        checkedInBy: latest?.checkedInBy || checkedInLabel,
+        booking: latest || booking,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      alreadyEntered: false,
+      markedEntered: true,
+      message: "Entry marked successfully.",
+      checkedIn: true,
+      checkedInAt: updated.checkedInAt,
+      checkedInBy: updated.checkedInBy,
+      booking: updated,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to mark ticket entry." });
   }
 });
 

@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import QRCode from "qrcode";
 import { useParams, Link, useLocation } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -32,59 +33,45 @@ type Step = "details" | "form" | "confirm" | "ticket";
 type CategoryType = "Performer" | "Audience";
 
 function TicketQrSvg({ value }: { value: string }) {
-  const size = 21;
-  const cells: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const drawFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const isInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        cells[r0 + r][c0 + c] = isBorder || isInner;
+  const { size, modules } = useMemo(() => {
+    const cleanValue = String(value || "ONFOCUS-PASS").trim();
+    const qr = QRCode.create(cleanValue, { errorCorrectionLevel: "M" });
+    const count = qr.modules.size;
+    const grid: boolean[][] = [];
+    for (let r = 0; r < count; r++) {
+      const row: boolean[] = [];
+      for (let c = 0; c < count; c++) {
+        row.push(Boolean(qr.modules.get(r, c)));
       }
+      grid.push(row);
     }
-  };
+    return { size: count, modules: grid };
+  }, [value]);
 
-  drawFinder(0, 0);
-  drawFinder(0, size - 7);
-  drawFinder(size - 7, 0);
-
-  for (let i = 8; i < size - 8; i++) {
-    cells[6][i] = i % 2 === 0;
-    cells[i][6] = i % 2 === 0;
-  }
-
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inTopLeft = r < 8 && c < 8;
-      const inTopRight = r < 8 && c >= size - 8;
-      const inBottomLeft = r >= size - 8 && c < 8;
-      const inTiming = r === 6 || c === 6;
-      if (inTopLeft || inTopRight || inBottomLeft || inTiming) continue;
-
-      hash ^= (r * 31 + c * 17) & 0xff;
-      hash = Math.imul(hash, 16777619);
-      cells[r][c] = (hash >>> 24) % 2 === 0;
-    }
-  }
+  const quietZone = 2;
+  const totalSize = size + quietZone * 2;
 
   return (
     <svg
-      viewBox={`0 0 ${size} ${size}`}
-      className="w-36 h-36 sm:w-40 sm:h-40 text-zinc-950"
+      viewBox={`0 0 ${totalSize} ${totalSize}`}
+      className="w-36 h-36 sm:w-44 sm:h-44 text-zinc-950"
       shapeRendering="crispEdges"
-      aria-label={`QR code for ${value}`}
+      role="img"
+      aria-label={`Scannable QR code for ${value}`}
     >
-      <rect width={size} height={size} fill="#ffffff" />
-      {cells.map((row, r) =>
+      <rect width={totalSize} height={totalSize} fill="#ffffff" />
+      {modules.map((row, r) =>
         row.map((filled, c) =>
-          filled ? <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="currentColor" /> : null
+          filled ? (
+            <rect
+              key={`${r}-${c}`}
+              x={c + quietZone}
+              y={r + quietZone}
+              width={1}
+              height={1}
+              fill="currentColor"
+            />
+          ) : null
         )
       )}
     </svg>
@@ -1497,7 +1484,7 @@ export function EventDetails() {
               {/* Scannable QR Code Container */}
               <div className="px-6 pt-5 pb-6 flex flex-col items-center justify-center bg-white">
                 <div className="bg-white border border-zinc-200/90 rounded-2xl px-6 py-5 flex flex-col items-center justify-center shadow-sm">
-                  <TicketQrSvg value={`${ticketId}|${event.slug || event.id}|${chosenCategory}|${phone}`} />
+                  <TicketQrSvg value={ticketId} />
                   <span className="text-[11px] font-mono tracking-wider text-zinc-900 mt-3 uppercase font-bold">
                     SCAN AT ENTRY DESK · ID: {ticketId}
                   </span>

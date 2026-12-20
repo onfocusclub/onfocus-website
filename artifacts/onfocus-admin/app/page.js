@@ -14,6 +14,8 @@ import CouponModal from "./components/CouponModal";
 import DeleteCouponModal from "./components/DeleteCouponModal";
 import TicketSalesTable from "./components/TicketSalesTable";
 import BookingDetailsModal from "./components/BookingDetailsModal";
+import QrScannerSection from "./components/QrScannerSection";
+import StaffManagementSection from "./components/StaffManagementSection";
 import {
   adminVerify,
   fetchEvents,
@@ -29,6 +31,10 @@ import {
   updateCoupon,
   deleteCoupon,
   fetchBookings,
+  fetchAdminStaff,
+  createAdminStaff,
+  updateAdminStaff,
+  deleteAdminStaff,
   checkServerStatus,
 } from "./lib/api";
 import {
@@ -73,6 +79,10 @@ export default function AdminPage() {
   const [lastBookingsSync, setLastBookingsSync] = useState(null);
   const [selectedBooking, setSelectedBooking] = useState(null);
 
+  // QR Scanner Staff list state (Superadmin only)
+  const [staffList, setStaffList] = useState([]);
+  const [isLoadingStaff, setIsLoadingStaff] = useState(false);
+
   // Event Modal states
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState(null);
@@ -113,7 +123,11 @@ export default function AdminPage() {
       setAdminToken(token);
       if (storedUser) {
         try {
-          setAdminUser(JSON.parse(storedUser));
+          const parsedUser = JSON.parse(storedUser);
+          setAdminUser(parsedUser);
+          if (parsedUser?.role === "scanner") {
+            setActiveTab("scanner");
+          }
         } catch {
           // ignore
         }
@@ -122,7 +136,13 @@ export default function AdminPage() {
         .then((res) => {
           if (res?.authenticated) {
             setIsAuthenticated(true);
-            if (res.user) setAdminUser(res.user);
+            if (res.user) {
+              setAdminUser(res.user);
+              localStorage.setItem("onfocus_admin_user", JSON.stringify(res.user));
+              if (res.user.role === "scanner") {
+                setActiveTab("scanner");
+              }
+            }
           } else {
             localStorage.removeItem("onfocus_admin_token");
             localStorage.removeItem("onfocus_admin_user");
@@ -220,25 +240,51 @@ export default function AdminPage() {
     }
   }, [adminToken]);
 
+  // 6. Fetch QR Staff Admins (Superadmin only)
+  const loadStaff = useCallback(async () => {
+    setIsLoadingStaff(true);
+    try {
+      const res = await fetchAdminStaff(adminToken);
+      if (res && Array.isArray(res.staff)) {
+        setStaffList(res.staff);
+      }
+    } catch (err) {
+      console.error("Failed to load QR staff admins:", err);
+    } finally {
+      setIsLoadingStaff(false);
+    }
+  }, [adminToken]);
+
+  const isScannerRole = adminUser?.role === "scanner";
+  const isSuperAdmin = !isScannerRole;
+
+  // Enforce scanner-only landing tab for QR scanner role
+  useEffect(() => {
+    if (isAuthenticated && isScannerRole && activeTab !== "scanner") {
+      setActiveTab("scanner");
+    }
+  }, [isAuthenticated, isScannerRole, activeTab]);
+
   // Load data when authenticated
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && isSuperAdmin) {
       loadEvents();
       loadCategories();
       loadCoupons();
       loadBookings(false);
+      loadStaff();
     }
-  }, [isAuthenticated, loadEvents, loadCategories, loadCoupons, loadBookings]);
+  }, [isAuthenticated, isSuperAdmin, loadEvents, loadCategories, loadCoupons, loadBookings, loadStaff]);
 
   // Live auto-refresh every 5 seconds while viewing Ticket Sales & Data
   useEffect(() => {
-    if (!isAuthenticated || activeTab !== "sales") return;
+    if (!isAuthenticated || !isSuperAdmin || activeTab !== "sales") return;
     loadBookings(true);
     const interval = setInterval(() => {
       loadBookings(true);
     }, 5000);
     return () => clearInterval(interval);
-  }, [isAuthenticated, activeTab, loadBookings]);
+  }, [isAuthenticated, isSuperAdmin, activeTab, loadBookings]);
 
   // Handle Login Success
   const handleLoginSuccess = (user, token) => {
@@ -246,10 +292,11 @@ export default function AdminPage() {
     setAdminToken(token);
     setIsAuthenticated(true);
     showToast(`Welcome back, ${user.name || "Admin"}!`);
-    loadEvents();
-    loadCategories();
-    loadCoupons();
-    loadBookings();
+    if (user?.role === "scanner") {
+      setActiveTab("scanner");
+    } else {
+      setActiveTab("events");
+    }
   };
 
   // Handle Logout
@@ -489,46 +536,66 @@ export default function AdminPage() {
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Tab Switcher & Top Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-zinc-200/80 pb-5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              onClick={() => setActiveTab("events")}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "events"
-                ? "bg-zinc-900 text-white shadow-sm"
-                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
-                }`}
-            >
-              Live Events ({totalEvents})
-            </button>
-            <button
-              onClick={() => setActiveTab("categories")}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "categories"
-                ? "bg-zinc-900 text-white shadow-sm"
-                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
-                }`}
-            >
-              Event Categories ({totalCategories})
-            </button>
-            <button
-              onClick={() => setActiveTab("coupons")}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "coupons"
-                ? "bg-zinc-900 text-white shadow-sm"
-                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
-                }`}
-            >
-              Coupons & Discounts ({totalCoupons})
-            </button>
-            <button
-              onClick={() => setActiveTab("sales")}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "sales"
-                ? "bg-zinc-900 text-white shadow-sm"
-                : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
-                }`}
-            >
-              Ticket Sales & Data ({bookings.length})
-            </button>
+        {isSuperAdmin && (
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-zinc-200/80 pb-5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={() => setActiveTab("events")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "events"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                Live Events ({totalEvents})
+              </button>
+              <button
+                onClick={() => setActiveTab("categories")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "categories"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                Event Categories ({totalCategories})
+              </button>
+              <button
+                onClick={() => setActiveTab("coupons")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "coupons"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                Coupons & Discounts ({totalCoupons})
+              </button>
+              <button
+                onClick={() => setActiveTab("sales")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "sales"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                Ticket Sales & Data ({bookings.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("scanner")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "scanner"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                QR Scanner
+              </button>
+              <button
+                onClick={() => setActiveTab("staff")}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${activeTab === "staff"
+                  ? "bg-zinc-900 text-white shadow-sm"
+                  : "bg-white text-zinc-600 hover:bg-zinc-100 border border-zinc-200"
+                  }`}
+              >
+                QR Staff ({staffList.length})
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* ============================================================== */}
         {/* TAB 1: EVENTS MANAGEMENT                                       */}
@@ -795,6 +862,60 @@ export default function AdminPage() {
               lastSyncedAt={lastBookingsSync}
               onRefresh={() => loadBookings(false)}
               onViewDetails={(booking) => setSelectedBooking(booking)}
+            />
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 5: QR TICKET SCANNER & ENTRY CHECK-IN                      */}
+        {/* ============================================================== */}
+        {(activeTab === "scanner" || isScannerRole) && (
+          <div className="animate-in fade-in duration-150">
+            <QrScannerSection
+              onTicketCheckedIn={() => {
+                if (isSuperAdmin) loadBookings(true);
+              }}
+            />
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 6: QR SCANNER STAFF MANAGEMENT (SUPERADMIN ONLY)           */}
+        {/* ============================================================== */}
+        {isSuperAdmin && activeTab === "staff" && (
+          <div className="animate-in fade-in duration-150">
+            <StaffManagementSection
+              staff={staffList}
+              isLoading={isLoadingStaff}
+              onRefresh={loadStaff}
+              onCreateStaff={async (payload) => {
+                await createAdminStaff(payload, adminToken);
+                showToast(`QR Admin "${payload.name}" created!`);
+                await loadStaff();
+              }}
+              onUpdateStaff={async (id, payload) => {
+                await updateAdminStaff(id, payload, adminToken);
+                showToast("QR Admin updated successfully.");
+                await loadStaff();
+              }}
+              onToggleActive={async (member) => {
+                await updateAdminStaff(
+                  member.id,
+                  { isActive: !member.isActive },
+                  adminToken
+                );
+                showToast(
+                  `Account "${member.name}" ${
+                    member.isActive ? "paused" : "activated"
+                  }.`
+                );
+                await loadStaff();
+              }}
+              onDeleteStaff={async (id) => {
+                await deleteAdminStaff(id, adminToken);
+                showToast("QR Admin account deleted.");
+                await loadStaff();
+              }}
             />
           </div>
         )}
