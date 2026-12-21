@@ -1,8 +1,8 @@
 import { Router, type Request, type Response } from "express";
 import { Pool } from "pg";
 import crypto from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
-import { db, eventBookingsTable, type EventBooking } from "@workspace/db";
+import { and, desc, eq, or, sql } from "drizzle-orm";
+import { db, eventBookingsTable, eventsTable, type EventBooking } from "@workspace/db";
 import { validateAndComputeCouponDiscount, incrementCouponUsage } from "./coupons";
 import { extractAdminFromRequest } from "./admin";
 
@@ -658,6 +658,93 @@ router.get("/booking/:ticketCode", async (req: Request, res: Response): Promise<
     res.status(200).json({ success: true, booking: bookings[0] });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Failed to fetch booking details." });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/payments/my-bookings
+// Fetch all bookings belonging to a user (by email, phone, or ticketCode)
+// Enriched with event metadata (date, time, venue, city, image, rates)
+// -----------------------------------------------------------------------------
+router.get("/my-bookings", async (req: Request, res: Response): Promise<void> => {
+  await ensureEventBookingsTable();
+
+  try {
+    const rawEmail = String(req.query.email || "").trim().toLowerCase();
+    const rawPhone = String(req.query.phone || "").trim();
+    const rawTicketCode = String(req.query.ticketCode || "").trim().toUpperCase();
+
+    const phoneDigits = rawPhone.replace(/\D/g, "");
+    const cleanPhoneSuffix = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : "";
+
+    const conditions = [];
+    if (rawEmail) {
+      conditions.push(sql`LOWER(TRIM(${eventBookingsTable.customerEmail})) = ${rawEmail}`);
+    }
+    if (cleanPhoneSuffix) {
+      conditions.push(
+        sql`RIGHT(REGEXP_REPLACE(COALESCE(${eventBookingsTable.customerPhone}, ''), '\\D', '', 'g'), 10) = ${cleanPhoneSuffix}`
+      );
+    } else if (rawPhone) {
+      conditions.push(sql`TRIM(${eventBookingsTable.customerPhone}) = ${rawPhone}`);
+    }
+    if (rawTicketCode) {
+      conditions.push(sql`UPPER(TRIM(${eventBookingsTable.ticketCode})) = ${rawTicketCode}`);
+    }
+
+    if (conditions.length === 0) {
+      res.status(400).json({ error: "Provide email, phone, or ticketCode to load bookings." });
+      return;
+    }
+
+    const bookings = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(conditions.length === 1 ? conditions[0] : or(...conditions))
+      .orderBy(desc(eventBookingsTable.createdAt));
+
+    let eventsMap = new Map<string, typeof eventsTable.$inferSelect>();
+    try {
+      const allEvents = await db.select().from(eventsTable);
+      for (const ev of allEvents) {
+        eventsMap.set(String(ev.id), ev);
+        if (ev.slug) eventsMap.set(ev.slug, ev);
+      }
+    } catch {
+      // Ignore if events table has not been initialized yet
+    }
+
+    const enrichedBookings = bookings.map((b) => {
+      const ev = eventsMap.get(String(b.eventId));
+      return {
+        ...b,
+        event: ev
+          ? {
+            id: ev.id,
+            slug: ev.slug,
+            title: ev.title,
+            category: ev.category,
+            date: ev.date,
+            time: ev.time,
+            displayDate: ev.displayDate,
+            venue: ev.venue,
+            address: ev.address,
+            city: ev.city,
+            image: ev.image,
+            bannerImage: ev.bannerImage,
+            performerPrice: ev.performerPrice,
+            audiencePrice: ev.audiencePrice,
+          }
+          : null,
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      bookings: enrichedBookings,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to fetch user bookings." });
   }
 });
 

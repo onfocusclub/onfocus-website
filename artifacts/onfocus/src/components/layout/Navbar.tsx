@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useState, useEffect, useRef } from "react";
-import { Menu, ChevronDown, LayoutDashboard, Bookmark, LogOut, Briefcase } from "lucide-react";
+import { Menu, ChevronDown, LayoutDashboard, Bookmark, LogOut, Briefcase, Ticket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import {
@@ -82,6 +82,7 @@ function UserDropdown() {
           </div>
 
           {[
+           { icon: Ticket, label: "My Bookings", href: "/bookings", testId: "link-dropdown-bookings" },
            { icon: LayoutDashboard, label: "Dashboard", href: "/dashboard", testId: "link-dropdown-dashboard" },
 { icon: Bookmark, label: "Saved", href: "/dashboard", testId: "link-dropdown-saved" },
 { icon: Briefcase, label: "Become a Partner", href: "/join", testId: "link-dropdown-partner" },
@@ -267,6 +268,10 @@ export function Navbar() {
         {/* Right side — desktop */}
         <div className="hidden lg:flex items-center gap-4">
           
+          <Link href="/bookings" className="text-sm font-medium text-foreground hover:text-primary transition-colors" data-testid="link-nav-bookings">
+            My Bookings
+          </Link>
+
           <Link href="/explore" className="text-sm font-medium text-foreground hover:text-primary transition-colors" data-testid="link-nav-explore">
             Explore
           </Link>
@@ -352,6 +357,7 @@ export function Navbar() {
                       </div>
                     </div>
                     <a href="/#events" onClick={() => setIsOpen(false)} className="text-xl font-medium" data-testid="link-mobile-nav-events">Live Events</a>
+                    <Link href="/bookings" className="text-xl font-medium" data-testid="link-mobile-nav-bookings">My Bookings</Link>
                     <Link href="/explore" className="text-xl font-medium" data-testid="link-mobile-nav-explore">Explore All</Link>
                     <Link href="/about" className="text-xl font-medium" data-testid="link-mobile-nav-about">About Us</Link>
                     <Link href="/contact" className="text-xl font-medium" data-testid="link-mobile-nav-contact">Contact</Link>
