@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from "react";
-import QRCode from "qrcode";
+import { useState, useEffect, useCallback } from "react";
+import { TicketQrSvg } from "@/components/TicketQrSvg";
 import { useParams, Link, useLocation } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -28,55 +28,10 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/AuthContext";
 import { getEventById, CURATED_EVENTS, type EventItem } from "@/lib/eventsData";
+import { getApiBase, parseSafeJson } from "@/lib/api";
 
 type Step = "details" | "form" | "confirm" | "ticket";
 type CategoryType = "Performer" | "Audience";
-
-function TicketQrSvg({ value }: { value: string }) {
-  const { size, modules } = useMemo(() => {
-    const cleanValue = String(value || "ONFOCUS-PASS").trim();
-    const qr = QRCode.create(cleanValue, { errorCorrectionLevel: "M" });
-    const count = qr.modules.size;
-    const grid: boolean[][] = [];
-    for (let r = 0; r < count; r++) {
-      const row: boolean[] = [];
-      for (let c = 0; c < count; c++) {
-        row.push(Boolean(qr.modules.get(r, c)));
-      }
-      grid.push(row);
-    }
-    return { size: count, modules: grid };
-  }, [value]);
-
-  const quietZone = 2;
-  const totalSize = size + quietZone * 2;
-
-  return (
-    <svg
-      viewBox={`0 0 ${totalSize} ${totalSize}`}
-      className="w-36 h-36 sm:w-44 sm:h-44 text-zinc-950"
-      shapeRendering="crispEdges"
-      role="img"
-      aria-label={`Scannable QR code for ${value}`}
-    >
-      <rect width={totalSize} height={totalSize} fill="#ffffff" />
-      {modules.map((row, r) =>
-        row.map((filled, c) =>
-          filled ? (
-            <rect
-              key={`${r}-${c}`}
-              x={c + quietZone}
-              y={r + quietZone}
-              width={1}
-              height={1}
-              fill="currentColor"
-            />
-          ) : null
-        )
-      )}
-    </svg>
-  );
-}
 
 function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -93,24 +48,6 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
-async function parseSafeJson(res: Response, fallbackMsg: string): Promise<any> {
-  const contentType = res.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
-    try {
-      return await res.json();
-    } catch {
-      return {};
-    }
-  }
-  const text = await res.text();
-  if (text.includes("<!DOCTYPE") || text.includes("Cannot POST") || text.includes("Cannot GET")) {
-    throw new Error(
-      `API server endpoint returned ${res.status}. Please restart the api-server on port 3000 so the latest routes are loaded.`
-    );
-  }
-  throw new Error(text || `${fallbackMsg} (${res.status})`);
-}
-
 export function EventDetails() {
   const params = useParams<{ id: string }>();
   const [, navigate] = useLocation();
@@ -118,12 +55,21 @@ export function EventDetails() {
 
   const [liveEvent, setLiveEvent] = useState<EventItem | null>(() => getEventById(params?.id || "") || null);
   const [isLoadingEvent, setIsLoadingEvent] = useState<boolean>(!liveEvent);
+  const [eventLoadError, setEventLoadError] = useState<string>("");
 
   useEffect(() => {
     if (params?.id) {
-      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const API_BASE = getApiBase();
+      setEventLoadError("");
       fetch(`${API_BASE}/api/events/${params.id}`)
-        .then((r) => r.json())
+        .then(async (r) => {
+          const data = await parseSafeJson(r, "Failed to load event details");
+          if (!r.ok) {
+            if (r.status === 404) return null;
+            throw new Error(data?.error || "Failed to load event details");
+          }
+          return data;
+        })
         .then((data) => {
           if (data && (data.id || data.slug)) {
             setLiveEvent({
@@ -136,7 +82,11 @@ export function EventDetails() {
             });
           }
         })
-        .catch(() => { })
+        .catch((err: any) => {
+          if (!liveEvent) {
+            setEventLoadError(err?.message || "Unable to connect to event server.");
+          }
+        })
         .finally(() => setIsLoadingEvent(false));
     }
   }, [params?.id]);
@@ -203,11 +153,70 @@ export function EventDetails() {
   const [paymentError, setPaymentError] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState("");
 
+  const goToStep = useCallback((nextStep: Step, mode: "push" | "replace" = "push") => {
+    setStep(nextStep);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (nextStep === "details") {
+        url.searchParams.delete("step");
+      } else {
+        url.searchParams.set("step", nextStep);
+      }
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      const stateObj = { ...(window.history.state || {}), eventStep: nextStep };
+      if (mode === "replace") {
+        window.history.replaceState(stateObj, "", nextUrl);
+      } else {
+        window.history.pushState(stateObj, "", nextUrl);
+      }
+    }
+  }, []);
+
+  const handleBackStep = useCallback(
+    (fallbackStep: Step) => {
+      if (typeof window !== "undefined" && window.history.state?.eventStep === step) {
+        window.history.back();
+        return;
+      }
+      goToStep(fallbackStep, "replace");
+    },
+    [step, goToStep]
+  );
+
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
     setStep("details");
     setTicketId(`OF-${Math.floor(100000 + Math.random() * 900000)}`);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("step");
+      window.history.replaceState(
+        { ...(window.history.state || {}), eventStep: "details" },
+        "",
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }
   }, [params?.id]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (eventPop: PopStateEvent) => {
+      const stateStep = eventPop.state?.eventStep as Step | undefined;
+      const paramStep = new URLSearchParams(window.location.search).get("step") as Step | null;
+      const targetStep: Step =
+        stateStep && ["details", "form", "confirm", "ticket"].includes(stateStep)
+          ? stateStep
+          : paramStep && ["details", "form", "confirm", "ticket"].includes(paramStep)
+          ? paramStep
+          : "details";
+
+      setStep(targetStep);
+      window.scrollTo({ top: targetStep === "form" ? 400 : 0, behavior: "smooth" });
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   if (!event) {
     if (isLoadingEvent) {
@@ -223,9 +232,11 @@ export function EventDetails() {
         <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4 text-muted-foreground">
           <Calendar className="w-8 h-8" />
         </div>
-        <h2 className="text-2xl font-bold tracking-tight mb-2 text-foreground">Event Not Found</h2>
+        <h2 className="text-2xl font-bold tracking-tight mb-2 text-foreground">
+          {eventLoadError ? "Unable to Load Event" : "Event Not Found"}
+        </h2>
         <p className="text-muted-foreground max-w-md mb-6 text-sm">
-          The event you are looking for does not exist or may have been removed.
+          {eventLoadError || "The event you are looking for does not exist or may have been removed."}
         </p>
         <Button asChild className="rounded-full px-6">
           <Link href="/">Back to Home</Link>
@@ -276,7 +287,7 @@ export function EventDetails() {
     setCouponError("");
 
     try {
-      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const API_BASE = getApiBase();
       const res = await fetch(`${API_BASE}/api/coupons/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -324,7 +335,7 @@ export function EventDetails() {
     if (category === "Audience" && audienceCount === 0) {
       setAudienceCount(1);
     }
-    setStep("form");
+    goToStep("form", "push");
     window.scrollTo({ top: 400, behavior: "smooth" });
   };
 
@@ -351,7 +362,7 @@ export function EventDetails() {
     setIsSavingRegistration(true);
 
     try {
-      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const API_BASE = getApiBase();
       const res = await fetch(`${API_BASE}/api/payments/save-registration`, {
         method: "POST",
         headers: {
@@ -385,7 +396,7 @@ export function EventDetails() {
         setTicketId(data.ticketCode);
       }
       setPaymentError("");
-      setStep("confirm");
+      goToStep("confirm", "push");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err: any) {
       setFormSaveError(err?.message || "Unable to save registration details. Please try again.");
@@ -404,7 +415,7 @@ export function EventDetails() {
         throw new Error("Razorpay checkout failed to load. Please check your internet connection and try again.");
       }
 
-      const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+      const API_BASE = getApiBase();
 
       // 1. Create order with Idempotency Key
       const key = idempotencyKey || `OF-IDEMP-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
@@ -446,7 +457,7 @@ export function EventDetails() {
       // Free tickets / RSVP (amount === 0)
       if (orderData.isFree || orderData.alreadyPaid) {
         setTicketId(orderData.ticketCode);
-        setStep("ticket");
+        goToStep("ticket", "replace");
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
@@ -495,7 +506,7 @@ export function EventDetails() {
 
             if (verifyRes.ok && verifyData.success) {
               setTicketId(verifyData.ticketCode || orderData.ticketCode);
-              setStep("ticket");
+              goToStep("ticket", "replace");
               window.scrollTo({ top: 0, behavior: "smooth" });
             } else {
               setPaymentError(verifyData.error || "Payment verification failed. Please contact support.");
@@ -546,7 +557,7 @@ export function EventDetails() {
     setPaymentError("");
     setFormSaveError("");
     setTicketId(`OF-${Math.floor(100000 + Math.random() * 900000)}`);
-    setStep("details");
+    goToStep("details", "replace");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -813,7 +824,8 @@ export function EventDetails() {
             {/* Top Navigation */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-border/60 bg-muted/20">
               <button
-                onClick={() => setStep("details")}
+                type="button"
+                onClick={() => handleBackStep("details")}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -1138,7 +1150,8 @@ export function EventDetails() {
             {/* Top Back Nav */}
             <div className="flex items-center justify-between pb-3 border-b border-border/50">
               <button
-                onClick={() => setStep("form")}
+                type="button"
+                onClick={() => handleBackStep("form")}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -1368,7 +1381,7 @@ export function EventDetails() {
             <div className="flex items-center justify-between no-print">
               <button
                 type="button"
-                onClick={() => setStep("details")}
+                onClick={() => goToStep("details", "replace")}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -1638,13 +1651,23 @@ export function EventDetails() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleBookAnother}
-                className="w-full h-11 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-              >
-                <span>+ Book Another Ticket</span>
-              </button>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={handleBookAnother}
+                  className="h-11 px-4 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <span>+ Book Another Ticket</span>
+                </button>
+
+                <Link
+                  href="/bookings"
+                  className="h-11 px-4 rounded-xl bg-white border border-border/80 hover:bg-muted/40 transition-colors text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 shadow-2xs"
+                >
+                  <Ticket className="w-3.5 h-3.5" />
+                  <span>My Bookings</span>
+                </Link>
+              </div>
             </div>
           </motion.div>
         )}

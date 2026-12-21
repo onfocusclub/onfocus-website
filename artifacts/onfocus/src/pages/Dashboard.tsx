@@ -1,5 +1,5 @@
 import { Link } from "wouter";
-import { User, Bookmark, Briefcase, Settings, ChevronRight, Star, MapPin, LogOut, Edit, Eye, CheckCircle } from "lucide-react";
+import { User, Bookmark, Briefcase, Settings, ChevronRight, Star, MapPin, LogOut, Edit, Eye, CheckCircle, Ticket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
 import { useState, useEffect } from "react";
@@ -197,6 +197,26 @@ const isAdmin = ADMIN_EMAILS.includes(user?.email ?? "");
 
           {/* Right column */}
           <div className="lg:col-span-2 space-y-6">
+
+            {/* Event Bookings Quick Link Card */}
+            <SectionCard>
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-start gap-4">
+                  <div className="w-11 h-11 rounded-xl bg-foreground flex items-center justify-center shrink-0">
+                    <Ticket className="w-5 h-5 text-background" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base text-foreground mb-1">My Event Bookings</h3>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      View all your Performer & Audience passes, download QR tickets, and track entry check-in status.
+                    </p>
+                  </div>
+                </div>
+                <Button asChild className="rounded-full px-6 h-10 text-xs font-semibold shadow-none shrink-0">
+                  <Link href="/bookings">View Bookings</Link>
+                </Button>
+              </div>
+            </SectionCard>
 
             {/* Partner Profile Section */}
            {loadingPartner ? (

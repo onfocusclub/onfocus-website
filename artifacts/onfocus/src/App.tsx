@@ -22,6 +22,7 @@ import { ListingProfile } from "@/pages/ListingProfile";
 import { Dashboard } from "@/pages/Dashboard";
 import AdminPanel from "@/pages/AdminPanel"; 
 import { EventDetails } from "@/pages/EventDetails"; 
+import { MyBookings } from "@/pages/MyBookings";
 
 const queryClient = new QueryClient();
 
@@ -48,6 +49,8 @@ function Router() {
           <Route path="/listing/:id/edit" component={EditListing} />
           <Route path="/event/:id" component={EventDetails} />
           <Route path="/events/:id" component={EventDetails} />
+          <Route path="/bookings" component={MyBookings} />
+          <Route path="/my-bookings" component={MyBookings} />
           <Route path="/dashboard" component={Dashboard} />
           <Route path="/admin" component={AdminPanel} />
           <Route component={NotFound} />
