@@ -242,6 +242,8 @@ export default function QrScannerSection({ onTicketCheckedIn }) {
         checkedInAt: res.checkedInAt || res.booking?.checkedInAt,
         checkedInBy: res.checkedInBy || res.booking?.checkedInBy,
         booking: res.booking || scanResult.booking,
+        event: res.event || scanResult.event,
+        eventStats: res.eventStats || scanResult.eventStats,
       };
       setScanResult(nextResult);
       setJustMarkedNow(!res.alreadyEntered);
@@ -513,251 +515,465 @@ export default function QrScannerSection({ onTicketCheckedIn }) {
             </div>
           )}
 
-          {!isLookingUp && !scanError && booking && (
-            <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden">
-              {/* TOP ENTRY STATUS BANNER */}
-              {isEntered ? (
-                <div
-                  className={`px-6 py-5 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                    justMarkedNow
-                      ? "bg-emerald-50 border-emerald-200"
-                      : "bg-amber-50 border-amber-200"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5">
-                    <div
-                      className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 border-2 ${
-                        justMarkedNow
-                          ? "bg-emerald-600 text-white border-emerald-300"
-                          : "bg-amber-600 text-white border-amber-300"
-                      }`}
-                    >
-                      <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    <div>
-                      <span
-                        className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full mb-1 ${
-                          justMarkedNow
-                            ? "bg-emerald-200/70 text-emerald-900"
-                            : "bg-amber-200/80 text-amber-900"
-                        }`}
-                      >
-                        {justMarkedNow ? "Entry Confirmed Just Now" : "Duplicate Scan Alert"}
-                      </span>
-                      <h3 className="text-lg font-extrabold text-zinc-950 font-sans">
-                        MARKED ENTERED
-                      </h3>
-                      <p className="text-xs text-zinc-700 mt-0.5 font-medium">
-                        Entry Time:{" "}
-                        <span className="font-bold text-zinc-950">
-                          {formatEntryDateTime(entryTime)}
-                        </span>
-                      </p>
-                      {enteredBy && (
-                        <p className="text-[11px] text-zinc-600 mt-0.5">
-                          Checked in by: <span className="font-semibold">{enteredBy}</span>
-                        </p>
-                      )}
-                    </div>
-                  </div>
+          {!isLookingUp && !scanError && booking && (() => {
+            const eventInfo = scanResult?.event;
+            const eventStats = scanResult?.eventStats || {
+              totalPersons: (booking.performerCount || 0) + (booking.audienceCount || 0),
+              checkedInPersons: isEntered
+                ? (booking.performerCount || 0) + (booking.audienceCount || 0)
+                : 0,
+              checkedInPerformers: isEntered ? (booking.performerCount || 0) : 0,
+              checkedInAudience: isEntered ? (booking.audienceCount || 0) : 0,
+            };
+            const perfCount = booking.performerCount || 0;
+            const audCount = booking.audienceCount || 0;
+            const totalPersons = perfCount + audCount;
+            const isDuplicateBlocked = isEntered && !justMarkedNow;
+            const personBreakdownParts = [];
+            if (perfCount > 0) {
+              personBreakdownParts.push(`${perfCount} Performer${perfCount === 1 ? "" : "s"}`);
+            }
+            if (audCount > 0) {
+              personBreakdownParts.push(`${audCount} Guest${audCount === 1 ? "" : "s"}`);
+            }
+            const personBreakdownLabel = personBreakdownParts.join(" + ");
 
-                  <span className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-zinc-200 text-xs font-bold text-zinc-900 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                    Entry Recorded
-                  </span>
-                </div>
-              ) : isPaid ? (
-                <div className="px-6 py-5 bg-emerald-50/70 border-b border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-700 border-2 border-emerald-300 flex items-center justify-center shrink-0">
-                      <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    <div>
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-200/70 text-emerald-900 mb-1">
-                        Verified Pass · Not Yet Entered
-                      </span>
-                      <h3 className="text-lg font-extrabold text-zinc-950 font-sans">
-                        Valid Ticket — Ready for Check-In
-                      </h3>
-                      <p className="text-xs text-zinc-600 mt-0.5">
-                        Verify attendee details below and click <strong>Mark Enter</strong> to log entry time.
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleMarkEntered}
-                    disabled={isMarkingEntry}
-                    className="shrink-0 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md transition-colors disabled:opacity-60 cursor-pointer"
-                  >
-                    {isMarkingEntry ? "Marking Entry..." : "Mark Enter"}
-                  </button>
-                </div>
-              ) : (
-                <div className="px-6 py-5 bg-amber-50 border-b border-amber-200 flex items-start gap-3.5">
-                  <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 border-2 border-amber-300 flex items-center justify-center shrink-0">
-                    <span className="font-bold text-base">!</span>
-                  </div>
+            return (
+              <div className="space-y-4">
+                {/* 1. DARK NAVY LIVE EVENT BANNER (matching Screenshot 2026-12-22 191745.png) */}
+                <div className="bg-[#182233] text-white rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
                   <div>
-                    <h3 className="text-base font-bold text-zinc-950 font-sans">
-                      Payment Not Completed (Status: {booking.status})
+                    <h3 className="text-lg font-bold tracking-tight text-white">
+                      {eventInfo?.title || booking.eventTitle}
                     </h3>
-                    <p className="text-xs text-amber-800 mt-0.5">
-                      This registration has not completed payment. Entry cannot be marked until payment is verified.
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {[
+                        eventInfo?.displayDate || eventInfo?.date,
+                        eventInfo?.time,
+                        eventInfo?.city || booking.city,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "Event Entry Check-In"}
                     </p>
                   </div>
-                </div>
-              )}
 
-              {/* TICKET & ATTENDEE FULL DETAILS */}
-              <div className="p-6 space-y-5 text-xs">
-                {/* Summary Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/80">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Ticket ID
-                    </span>
-                    <span className="font-mono text-sm font-extrabold text-zinc-950 mt-0.5 block">
-                      {booking.ticketCode}
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/80">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Pass Type
-                    </span>
-                    <span className="text-sm font-bold text-zinc-950 mt-0.5 block">
-                      {booking.ticketType}
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/80">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Total Entry Slots
-                    </span>
-                    <span className="text-sm font-extrabold text-zinc-950 mt-0.5 block">
-                      {(booking.performerCount || 0) + (booking.audienceCount || 0)} Pass
-                      {(booking.performerCount || 0) + (booking.audienceCount || 0) === 1 ? "" : "es"}
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/80">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Amount Paid
-                    </span>
-                    <span className="text-sm font-extrabold text-zinc-950 mt-0.5 block">
-                      {booking.amount === 0 ? "Free" : `₹${booking.amount}`}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Event Info */}
-                <div className="p-4 rounded-xl bg-zinc-50/70 border border-zinc-200/80 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Event Name
-                    </span>
-                    <span className="text-sm font-bold text-zinc-950">{booking.eventTitle}</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
-                      Booked On
-                    </span>
-                    <span className="text-xs font-medium text-zinc-700">
-                      {formatEntryDateTime(booking.createdAt)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Registrant Contact Details */}
-                <div>
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">
-                    Attendee / Registrant Details
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl border border-zinc-200/80 bg-white">
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Full Name</span>
-                      <span className="text-sm font-bold text-zinc-950">{booking.customerName}</span>
-                    </div>
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Mobile / WhatsApp</span>
-                      <span className="text-sm font-bold text-zinc-950">{booking.customerPhone}</span>
-                    </div>
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Email Address</span>
-                      <span className="font-medium text-zinc-800 break-all">
-                        {booking.customerEmail || "—"}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-3 py-1 rounded-full bg-slate-800/90 border border-slate-700 text-[11px] font-medium text-slate-200">
+                        Checked in:{" "}
+                        <strong className="text-white">
+                          {eventStats.checkedInPersons}/{eventStats.totalPersons}
+                        </strong>
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-slate-800/90 border border-slate-700 text-[11px] font-medium text-slate-200">
+                        Performers:{" "}
+                        <strong className="text-white">{eventStats.checkedInPerformers}</strong>
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-slate-800/90 border border-slate-700 text-[11px] font-medium text-slate-200">
+                        Audience:{" "}
+                        <strong className="text-white">{eventStats.checkedInAudience}</strong>
                       </span>
                     </div>
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">City</span>
-                      <span className="font-medium text-zinc-800">{booking.city || "—"}</span>
-                    </div>
+
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      Live
+                    </span>
                   </div>
                 </div>
 
-                {/* Pass Breakdown & Questionnaire Data */}
-                <div>
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">
-                    Pass Breakdown & Form Responses
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-xl border border-zinc-200/80 bg-white">
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Performer Slots</span>
-                      <span className="font-bold text-zinc-950">{booking.performerCount || 0}</span>
-                    </div>
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Audience Passes</span>
-                      <span className="font-bold text-zinc-950">{booking.audienceCount || 0}</span>
-                    </div>
-                    {booking.performanceType && (
-                      <div className="sm:col-span-2">
-                        <span className="text-[11px] text-zinc-400 block">Performance Act / Category</span>
-                        <span className="font-bold text-zinc-950">{booking.performanceType}</span>
+                {/* 2. TICKET VERIFICATION & ATTENDEE CARD */}
+                <div
+                  className={`bg-white rounded-2xl overflow-hidden shadow-sm ${
+                    isDuplicateBlocked
+                      ? "border-2 border-[#BD1E1E]"
+                      : "border border-zinc-200"
+                  }`}
+                >
+                  {/* Colored Status Banner Header */}
+                  {isDuplicateBlocked ? (
+                    <div className="bg-[#BD1E1E] text-white px-5 py-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-10 h-10 rounded-full border-2 border-white/80 flex items-center justify-center shrink-0 mt-0.5">
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <h4 className="text-base sm:text-lg font-extrabold tracking-tight uppercase leading-tight">
+                            ALREADY USED - DO NOT ALLOW ENTRY
+                          </h4>
+                          <div>
+                            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#991B1B] border border-red-400/30 text-[10px] font-bold uppercase tracking-wider text-white">
+                              DUPLICATE SCAN DETECTED - ACCESS DENIED
+                            </span>
+                          </div>
+                          <p className="text-xs text-red-100 font-medium">
+                            Scanned: <strong className="text-white">{formatEntryDateTime(entryTime)}</strong>
+                            {enteredBy ? ` - By: ${enteredBy}` : ""}
+                          </p>
+                          <div className="pt-0.5">
+                            <span className="inline-block px-3 py-0.5 rounded-full bg-[#991B1B] text-[11px] font-mono font-bold text-white">
+                              ID: {booking.ticketCode}
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                    )}
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Companions</span>
-                      <span className="font-medium text-zinc-800">
-                        {booking.companionOption || "—"}
-                      </span>
                     </div>
-                    <div>
-                      <span className="text-[11px] text-zinc-400 block">Attended OnFocus Before</span>
-                      <span className="font-medium text-zinc-800">
-                        {booking.attendedBefore || "—"}
-                      </span>
+                  ) : isEntered && justMarkedNow ? (
+                    <div className="bg-[#0B9E68] text-white px-5 py-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-10 h-10 rounded-full border-2 border-white/90 flex items-center justify-center shrink-0 mt-0.5">
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.8} viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                          </svg>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <h4 className="text-base sm:text-lg font-extrabold tracking-tight uppercase leading-tight">
+                            ENTRY CONFIRMED - MARKED ENTERED
+                          </h4>
+                          <p className="text-xs text-emerald-50 font-medium">
+                            Entry Time: <strong className="text-white">{formatEntryDateTime(entryTime)}</strong>
+                            {enteredBy ? ` · By: ${enteredBy}` : ""}
+                          </p>
+                          <div className="pt-0.5">
+                            <span className="inline-block px-3 py-0.5 rounded-full bg-[#06784F] text-[11px] font-mono font-bold text-white">
+                              ID: {booking.ticketCode}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    {(booking.discountAmount > 0 || booking.couponCode) && (
-                      <div className="sm:col-span-2 pt-2 border-t border-zinc-100 flex items-center justify-between">
-                        <span className="text-zinc-500">Coupon Applied:</span>
-                        <span className="font-semibold text-emerald-700">
-                          {booking.couponCode || "Promo"} (-₹{booking.discountAmount || 0})
+                  ) : isPaid ? (
+                    <div className="bg-[#0B9E68] text-white px-5 py-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-10 h-10 rounded-full border-2 border-white/90 flex items-center justify-center shrink-0 mt-0.5">
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.8} viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                          </svg>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <h4 className="text-base sm:text-lg font-extrabold tracking-tight uppercase leading-tight">
+                            VALID TICKET - READY FOR ENTRY
+                          </h4>
+                          <p className="text-xs text-emerald-50">
+                            Ticket verified · Confirm attendee units below to mark entered
+                          </p>
+                          <div className="pt-1">
+                            <span className="inline-block px-3 py-0.5 rounded-full bg-[#06784F] text-[11px] font-mono font-bold text-white">
+                              ID: {booking.ticketCode}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="bg-amber-600 text-white px-5 py-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-10 h-10 rounded-full border-2 border-white/90 flex items-center justify-center shrink-0 font-bold text-lg">
+                          !
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <h4 className="text-base sm:text-lg font-extrabold tracking-tight uppercase">
+                            PAYMENT NOT COMPLETED ({booking.status})
+                          </h4>
+                          <p className="text-xs text-amber-50">
+                            Entry cannot be marked until payment for this registration is completed.
+                          </p>
+                          <div className="pt-1">
+                            <span className="inline-block px-3 py-0.5 rounded-full bg-amber-800 text-[11px] font-mono font-bold text-white">
+                              ID: {booking.ticketCode}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* White Attendee Details Section */}
+                  <div className="p-5 bg-white space-y-3">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 space-y-1">
+                        <h5 className="text-lg font-bold text-zinc-950 truncate">
+                          {booking.customerName}
+                        </h5>
+                        <p className="text-xs text-zinc-600 flex items-center gap-1.5 flex-wrap">
+                          <span>Category / Performance:</span>
+                          <span className="font-bold text-amber-700 uppercase inline-flex items-center gap-1">
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" />
+                            </svg>
+                            <span>
+                              {booking.ticketType === "Performer"
+                                ? booking.performanceType || "PERFORMER"
+                                : "AUDIENCE"}
+                            </span>
+                          </span>
+                        </p>
+                        <p className="text-xs text-zinc-700 font-medium">
+                          Mobile: <span className="font-semibold text-zinc-950">{booking.customerPhone}</span>
+                          {booking.city ? ` · ${booking.city}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span className="text-[11px] text-zinc-500 block">Ticket ID:</span>
+                        <span className="text-xs font-mono font-bold text-zinc-950">
+                          {booking.ticketCode}
                         </span>
                       </div>
+                    </div>
+
+                    {/* Additional Registrant & Payment Info Strip */}
+                    <div className="pt-3 border-t border-zinc-100 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
+                      <div>
+                        <span className="text-zinc-400 block">Email</span>
+                        <span className="font-medium text-zinc-800 truncate block">
+                          {booking.customerEmail || "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-400 block">Companions</span>
+                        <span className="font-medium text-zinc-800 truncate block">
+                          {booking.companionOption || "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-400 block">Attended Before</span>
+                        <span className="font-medium text-zinc-800 block">
+                          {booking.attendedBefore || "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-400 block">Amount Paid</span>
+                        <span className="font-bold text-zinc-950 block">
+                          {booking.amount === 0 ? "Free" : `₹${booking.amount}`}
+                          {booking.discountAmount > 0 && booking.couponCode
+                            ? ` (${booking.couponCode})`
+                            : ""}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. PASS TYPES & UNITS TO ENTER CARD */}
+                <div className="bg-white rounded-2xl border border-zinc-200 p-4 sm:p-5 shadow-xs space-y-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-950">
+                    PASS TYPES & UNITS TO ENTER
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {perfCount > 0 && (
+                      <div
+                        className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 ${
+                          isDuplicateBlocked
+                            ? "bg-[#FEF2F2] border-[#FCA5A5]"
+                            : "bg-[#FEF9E7] border-[#F5D782]"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <svg
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isDuplicateBlocked ? "text-[#BD1E1E]" : "text-amber-700"
+                            }`}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            viewBox="0 0 24 24"
+                          >
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" />
+                          </svg>
+                          <div className="min-w-0">
+                            <div
+                              className={`text-xs font-bold ${
+                                isDuplicateBlocked ? "text-[#BD1E1E]" : "text-amber-900"
+                              }`}
+                            >
+                              Performer Pass
+                            </div>
+                            <div className="text-[11px] text-zinc-600 truncate">
+                              {booking.performanceType || "Stage Performer"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <div className="text-xs font-bold text-zinc-950">
+                              {perfCount} Unit
+                            </div>
+                            {!isDuplicateBlocked && (
+                              <span className="inline-block px-2 py-0.5 rounded-md bg-[#FDE68A] text-amber-950 text-[10px] font-bold">
+                                {perfCount} Pass
+                              </span>
+                            )}
+                          </div>
+                          {isDuplicateBlocked && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#BD1E1E] text-white text-[10px] font-bold">
+                              <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                              Already Entered
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {audCount > 0 && (
+                      <div
+                        className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 ${
+                          isDuplicateBlocked
+                            ? "bg-[#FEF2F2] border-[#FCA5A5]"
+                            : "bg-[#EFF6FF] border-[#93C5FD]"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <svg
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isDuplicateBlocked ? "text-[#BD1E1E]" : "text-blue-700"
+                            }`}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            viewBox="0 0 24 24"
+                          >
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
+                          </svg>
+                          <div className="min-w-0">
+                            <div
+                              className={`text-xs font-bold ${
+                                isDuplicateBlocked ? "text-[#BD1E1E]" : "text-blue-800"
+                              }`}
+                            >
+                              Audience Pass
+                            </div>
+                            <div className="text-[11px] text-zinc-600 truncate">
+                              {booking.ticketType === "Performer"
+                                ? booking.performanceType || "Guest Pass"
+                                : "Open Seating"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <div className="text-xs font-bold text-zinc-950">
+                              {audCount} Unit
+                            </div>
+                            {!isDuplicateBlocked && (
+                              <span className="inline-block px-2 py-0.5 rounded-md bg-[#DBEAFE] text-blue-900 text-[10px] font-bold">
+                                {audCount} Pass
+                              </span>
+                            )}
+                          </div>
+                          {isDuplicateBlocked && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#BD1E1E] text-white text-[10px] font-bold">
+                              <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                              Already Entered
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Total Entry Allowed Row */}
+                  <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold uppercase tracking-wide text-zinc-950">
+                      TOTAL ENTRY ALLOWED: {totalPersons} PERSON{totalPersons === 1 ? "" : "S"}
+                    </span>
+                    {personBreakdownLabel && (
+                      <span className="text-[11px] text-zinc-500">
+                        ({personBreakdownLabel})
+                      </span>
                     )}
                   </div>
                 </div>
 
-                {/* Bottom Action Strip for fast mobile thumb reach */}
-                {!isEntered && isPaid && (
+                {/* Centered Divider Pill */}
+                <div className="relative flex items-center justify-center py-1">
+                  <div className="absolute inset-x-0 border-t border-zinc-200" />
+                  <span className="relative px-3.5 py-1 rounded-full bg-zinc-100 border border-zinc-200 text-[11px] text-zinc-600">
+                    Marking entry for:{" "}
+                    <strong className="text-zinc-950">
+                      {totalPersons} of {totalPersons} persons
+                    </strong>
+                  </span>
+                </div>
+
+                {/* 4. BOTTOM PRIMARY & SECONDARY ACTION BUTTONS */}
+                <div className="space-y-2.5">
+                  {isDuplicateBlocked ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleReset();
+                        startCamera();
+                      }}
+                      className="w-full py-3.5 px-5 rounded-xl bg-[#18181B] hover:bg-zinc-900 border-2 border-[#BD1E1E] text-white text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+                    >
+                      <span className="w-5 h-5 rounded-full border-2 border-[#EF4444] text-[#EF4444] flex items-center justify-center shrink-0">
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </span>
+                      <span>DISMISS & SCAN NEXT</span>
+                    </button>
+                  ) : isEntered && justMarkedNow ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleReset();
+                        startCamera();
+                      }}
+                      className="w-full py-3.5 px-5 rounded-xl bg-[#0B9E68] hover:bg-[#098A5B] text-white text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+                    >
+                      <span className="w-5 h-5 rounded-full border-2 border-white flex items-center justify-center shrink-0">
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.8} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      </span>
+                      <span>ENTRY MARKED · SCAN NEXT TICKET</span>
+                    </button>
+                  ) : isPaid ? (
+                    <button
+                      type="button"
+                      onClick={handleMarkEntered}
+                      disabled={isMarkingEntry}
+                      className="w-full py-3.5 px-5 rounded-xl bg-[#0B9E68] hover:bg-[#098A5B] text-white text-sm font-bold shadow-sm transition-colors disabled:opacity-60 flex items-center justify-center gap-2.5 cursor-pointer"
+                    >
+                      <span className="w-5 h-5 rounded-full border-2 border-white flex items-center justify-center shrink-0">
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.8} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      </span>
+                      <span>{isMarkingEntry ? "MARKING ENTRY..." : "CONFIRM & MARK ENTERED"}</span>
+                    </button>
+                  ) : null}
+
                   <button
                     type="button"
-                    onClick={handleMarkEntered}
-                    disabled={isMarkingEntry}
-                    className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-md transition-colors disabled:opacity-60 cursor-pointer"
+                    onClick={() => {
+                      handleReset();
+                      startCamera();
+                    }}
+                    className="w-full py-3 px-5 rounded-xl bg-white border border-zinc-300 hover:bg-zinc-50 text-zinc-900 text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {isMarkingEntry ? "Marking Entry..." : "Confirm & Mark Enter"}
+                    <span>← Cancel & Scan Another Ticket</span>
                   </button>
-                )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

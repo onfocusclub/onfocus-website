@@ -928,6 +928,101 @@ function extractTicketCodeFromQr(raw: string): string {
   return trimmed.toUpperCase();
 }
 
+async function buildScanEnrichment(booking: EventBooking) {
+  let eventDetails: {
+    id: number;
+    slug: string;
+    title: string;
+    date: string;
+    time: string;
+    displayDate: string | null;
+    venue: string;
+    city: string;
+  } | null = null;
+
+  try {
+    const numericId = Number(booking.eventId);
+    const isNumeric = Number.isInteger(numericId) && numericId > 0;
+    const [ev] = await db
+      .select()
+      .from(eventsTable)
+      .where(
+        isNumeric
+          ? or(eq(eventsTable.id, numericId), eq(eventsTable.slug, String(booking.eventId)))
+          : eq(eventsTable.slug, String(booking.eventId))
+      )
+      .limit(1);
+
+    if (ev) {
+      eventDetails = {
+        id: ev.id,
+        slug: ev.slug,
+        title: ev.title,
+        date: ev.date,
+        time: ev.time,
+        displayDate: ev.displayDate,
+        venue: ev.venue,
+        city: ev.city,
+      };
+    }
+  } catch {
+    // Ignore if events table lookup unavailable
+  }
+
+  let totalPersons = 0;
+  let checkedInPersons = 0;
+  let checkedInPerformers = 0;
+  let checkedInAudience = 0;
+  let totalBookings = 0;
+  let checkedInBookings = 0;
+
+  try {
+    const siblingBookings = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(
+        and(
+          eq(eventBookingsTable.eventId, String(booking.eventId)),
+          eq(eventBookingsTable.status, "paid")
+        )
+      );
+
+    for (const row of siblingBookings) {
+      const perf = row.performerCount || 0;
+      const aud = row.audienceCount || 0;
+      totalBookings += 1;
+      totalPersons += perf + aud;
+      if (row.checkedIn) {
+        checkedInBookings += 1;
+        checkedInPersons += perf + aud;
+        checkedInPerformers += perf;
+        checkedInAudience += aud;
+      }
+    }
+  } catch {
+    const perf = booking.performerCount || 0;
+    const aud = booking.audienceCount || 0;
+    totalPersons = perf + aud;
+    if (booking.checkedIn) {
+      checkedInPersons = perf + aud;
+      checkedInPerformers = perf;
+      checkedInAudience = aud;
+    }
+  }
+
+  return {
+    event: eventDetails,
+    eventStats: {
+      totalPersons,
+      checkedInPersons,
+      checkedInPerformers,
+      checkedInAudience,
+      totalBookings,
+      checkedInBookings,
+    },
+  };
+}
+
 async function handleScanLookup(req: Request, res: Response, rawCode: string): Promise<void> {
   const admin = extractAdminFromRequest(req);
   if (!admin) {
@@ -958,6 +1053,8 @@ async function handleScanLookup(req: Request, res: Response, rawCode: string): P
     return;
   }
 
+  const enrichment = await buildScanEnrichment(booking);
+
   res.status(200).json({
     success: true,
     valid: booking.status === "paid",
@@ -967,6 +1064,7 @@ async function handleScanLookup(req: Request, res: Response, rawCode: string): P
     checkedInAt: booking.checkedInAt,
     checkedInBy: booking.checkedInBy,
     booking,
+    ...enrichment,
   });
 }
 
@@ -1023,6 +1121,7 @@ router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promis
 
     // Already marked entered -> preserve original entry timestamp & staff identity
     if (booking.checkedIn) {
+      const enrichment = await buildScanEnrichment(booking);
       res.status(200).json({
         success: true,
         alreadyEntered: true,
@@ -1032,6 +1131,7 @@ router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promis
         checkedInAt: booking.checkedInAt,
         checkedInBy: booking.checkedInBy,
         booking,
+        ...enrichment,
       });
       return;
     }
@@ -1058,6 +1158,9 @@ router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promis
         .where(eq(eventBookingsTable.id, booking.id))
         .limit(1);
 
+      const finalRow = latest || booking;
+      const enrichment = await buildScanEnrichment(finalRow);
+
       res.status(200).json({
         success: true,
         alreadyEntered: true,
@@ -1066,11 +1169,13 @@ router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promis
         checkedIn: Boolean(latest?.checkedIn),
         checkedInAt: latest?.checkedInAt || entryTimestamp,
         checkedInBy: latest?.checkedInBy || checkedInLabel,
-        booking: latest || booking,
+        booking: finalRow,
+        ...enrichment,
       });
       return;
     }
 
+    const enrichment = await buildScanEnrichment(updated);
     res.status(200).json({
       success: true,
       alreadyEntered: false,
@@ -1080,6 +1185,7 @@ router.post("/check-in/:ticketCode", async (req: Request, res: Response): Promis
       checkedInAt: updated.checkedInAt,
       checkedInBy: updated.checkedInBy,
       booking: updated,
+      ...enrichment,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Failed to mark ticket entry." });
