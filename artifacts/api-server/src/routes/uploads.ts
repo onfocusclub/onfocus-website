@@ -92,16 +92,61 @@ function uploadToCloudinary(file: Express.Multer.File, folder = "onfocus/partner
 
 const singleImageUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20MB raw upload buffer
 });
+
+function isImageUploadFile(file: Express.Multer.File): boolean {
+  if (file.mimetype && file.mimetype.startsWith("image/")) return true;
+  return /\.(jpe?g|png|webp|gif|svg|avif|heic|heif)$/i.test(file.originalname || "");
+}
+
+function uploadEventImageToCloudinary(
+  file: Express.Multer.File,
+  folder = "onfocus/events"
+): Promise<UploadedMedia> {
+  return new Promise((resolvePromise, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: `${folder}/images`,
+        resource_type: "image",
+        unique_filename: true,
+      },
+      (error, result: UploadApiResponse | undefined) => {
+        if (error || !result) {
+          reject(error ?? new Error("Cloudinary upload failed"));
+          return;
+        }
+
+        resolvePromise({
+          url: result.secure_url,
+          publicId: result.public_id,
+          resourceType: "image",
+          format: result.format,
+          bytes: result.bytes,
+          width: result.width,
+          height: result.height,
+        });
+      }
+    );
+
+    stream.end(file.buffer);
+  });
+}
 
 // -----------------------------------------------------------------------------
 // POST /api/uploads/image — Direct single image upload to Cloudinary (for events)
 // -----------------------------------------------------------------------------
-router.post(
-  "/image",
-  singleImageUpload.any(),
-  async (req: Request, res: Response): Promise<void> => {
+router.post("/image", (req: Request, res: Response): void => {
+  singleImageUpload.any()(req, res, async (multerErr: any) => {
+    if (multerErr) {
+      const msg =
+        multerErr?.code === "LIMIT_FILE_SIZE"
+          ? "Image file exceeds the 20MB upload limit. Please use a smaller image."
+          : multerErr?.message || "Failed to process uploaded image.";
+      res.status(400).json({ error: msg });
+      return;
+    }
+
     try {
       ensureCloudinaryConfig();
 
@@ -113,12 +158,14 @@ router.post(
         return;
       }
 
-      if (!file.mimetype.startsWith("image/")) {
-        res.status(400).json({ error: "Only image files (JPG, PNG, WEBP, GIF, SVG) are allowed" });
+      if (!isImageUploadFile(file)) {
+        res.status(400).json({
+          error: "Only image files (JPG, PNG, WEBP, GIF, SVG, HEIC, AVIF) are allowed",
+        });
         return;
       }
 
-      const uploaded = await uploadToCloudinary(file, "onfocus/events");
+      const uploaded = await uploadEventImageToCloudinary(file, "onfocus/events");
 
       res.status(200).json({
         success: true,
@@ -135,8 +182,8 @@ router.post(
         error: err?.message || "Failed to upload image to Cloudinary",
       });
     }
-  }
-);
+  });
+});
 
 router.post(
   "/media",

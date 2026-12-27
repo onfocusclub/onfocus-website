@@ -1,3 +1,13 @@
+export interface ArtistLineupDetail {
+  id: number | null;
+  name: string;
+  category?: string | null;
+  city?: string | null;
+  profileImage?: string | null;
+  coverImage?: string | null;
+  verified?: boolean;
+}
+
 export interface EventItem {
   id: string;
   slug?: string;
@@ -20,8 +30,13 @@ export interface EventItem {
   language: string;
   duration: string;
   artistLineup: string[];
+  artistIds?: number[];
+  artistLineupDetails?: ArtistLineupDetail[];
   about: string;
   guidelines?: string[];
+  performerTerms?: string[];
+  audienceTerms?: string[];
+  galleryImages?: string[];
 }
 
 export const CURATED_EVENTS: EventItem[] = [

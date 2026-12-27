@@ -905,8 +905,7 @@ export default function AdminPage() {
                   adminToken
                 );
                 showToast(
-                  `Account "${member.name}" ${
-                    member.isActive ? "paused" : "activated"
+                  `Account "${member.name}" ${member.isActive ? "paused" : "activated"
                   }.`
                 );
                 await loadStaff();

@@ -3,6 +3,11 @@ import "./globals.css";
 export const metadata = {
   title: "Onfocus Admin | Events Management",
   description: "Official Admin Dashboard to add, edit, and delete Onfocus events",
+  icons: {
+    icon: "/logo.png",
+    shortcut: "/logo.png",
+    apple: "/logo.png",
+  },
 };
 
 export default function RootLayout({ children }) {

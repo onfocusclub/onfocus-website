@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useListCategories } from "@workspace/api-client-react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -27,9 +27,14 @@ const SEARCH_OPTIONS = [
 export function Explore() {
   const { data, isLoading } = useListCategories();
   const [, navigate] = useLocation();
-  const searchParams = new URLSearchParams(window.location.search);
+  const searchString = useSearch();
+  const searchParams = new URLSearchParams(searchString);
   const requestedQuery = searchParams.get("query")?.trim();
   const [searchQuery, setSearchQuery] = useState(requestedQuery ?? "");
+
+  useEffect(() => {
+    setSearchQuery(requestedQuery ?? "");
+  }, [requestedQuery]);
 
   const handleExploreSearch = () => {
     const typedSearch = searchQuery.trim();

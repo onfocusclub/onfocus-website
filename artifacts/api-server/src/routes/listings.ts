@@ -113,7 +113,7 @@ router.get("/listings", async (req, res): Promise<void> => {
   if (featured !== undefined) conditions.push(eq(listingsTable.featured, featured));
   if (search) {
     conditions.push(
-      sql`(${listingsTable.name} ilike ${"%" + search + "%"} or ${listingsTable.bio} ilike ${"%" + search + "%"})`
+      sql`(${listingsTable.name} ilike ${"%" + search + "%"} or ${listingsTable.bio} ilike ${"%" + search + "%"} or ${listingsTable.category} ilike ${"%" + search + "%"} or ${listingsTable.city} ilike ${"%" + search + "%"})`
     );
   }
 

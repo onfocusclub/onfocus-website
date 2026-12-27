@@ -218,9 +218,11 @@ export default function EventsTable({
                           <div className="flex items-center gap-1.5 font-medium text-zinc-900">
                             <CalendarIcon className="w-3.5 h-3.5 text-zinc-400" />
                             <span>
-                              {event.displayDate || event.display_date || event.date}
+                              {event.displayDate || event.display_date || event.date || "To be announced"}
                             </span>
-                            <span className="text-zinc-400">• {event.time}</span>
+                            {event.time ? (
+                              <span className="text-zinc-400">• {event.time}</span>
+                            ) : null}
                           </div>
                           <div className="flex items-center gap-1 text-[11px] text-zinc-500">
                             <MapPinIcon className="w-3 h-3 text-zinc-400" />

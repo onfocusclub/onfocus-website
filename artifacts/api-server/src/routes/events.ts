@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { Pool } from "pg";
-import { eq, or, ilike, and, sql, desc } from "drizzle-orm";
-import { db, eventsTable, type Event } from "@workspace/db";
+import { eq, or, ilike, and, sql, desc, inArray } from "drizzle-orm";
+import { db, eventsTable, listingsTable, type Event } from "@workspace/db";
 
 const router = Router();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -25,6 +25,126 @@ function toNullableNumber(value: unknown, defaultValue = 0): number {
   if (value === null || value === undefined || value === "") return defaultValue;
   const num = Number(value);
   return Number.isFinite(num) ? num : defaultValue;
+}
+
+function toNumberArray(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  );
+}
+
+export interface ArtistLineupDetail {
+  id: number | null;
+  name: string;
+  category?: string | null;
+  city?: string | null;
+  profileImage?: string | null;
+  coverImage?: string | null;
+  verified?: boolean;
+}
+
+async function enrichEventsWithArtists(eventsList: Event[]): Promise<Array<Event & { artistLineupDetails: ArtistLineupDetail[] }>> {
+  if (eventsList.length === 0) return [];
+
+  const allIds = new Set<number>();
+  const allNames = new Set<string>();
+
+  for (const ev of eventsList) {
+    for (const id of ev.artistIds || []) {
+      if (Number.isInteger(id) && id > 0) allIds.add(id);
+    }
+    for (const name of ev.artistLineup || []) {
+      if (name && name.trim()) allNames.add(name.trim().toLowerCase());
+    }
+  }
+
+  const byId = new Map<number, ArtistLineupDetail>();
+  const byName = new Map<string, ArtistLineupDetail>();
+
+  try {
+    let artistRows: Array<typeof listingsTable.$inferSelect> = [];
+    if (allIds.size > 0) {
+      artistRows = await db
+        .select()
+        .from(listingsTable)
+        .where(inArray(listingsTable.id, Array.from(allIds)));
+    } else if (allNames.size > 0) {
+      artistRows = await db
+        .select()
+        .from(listingsTable)
+        .where(eq(listingsTable.type, "artist"));
+    }
+
+    // If an event has both artistIds and fallback name-only entries, fetch all artist rows when needed
+    if (allIds.size > 0 && allNames.size > allIds.size) {
+      artistRows = await db
+        .select()
+        .from(listingsTable)
+        .where(eq(listingsTable.type, "artist"));
+    }
+
+    for (const a of artistRows) {
+      const detail: ArtistLineupDetail = {
+        id: a.id,
+        name: a.name,
+        category: a.category,
+        city: a.city,
+        profileImage: a.profileImage || a.coverImage || "",
+        coverImage: a.coverImage,
+        verified: Boolean(a.verified),
+      };
+      byId.set(a.id, detail);
+      if (a.name) {
+        byName.set(a.name.trim().toLowerCase(), detail);
+      }
+    }
+  } catch {
+    // Gracefully fallback to raw names if listings lookup is unavailable
+  }
+
+  return eventsList.map((ev) => {
+    const details: ArtistLineupDetail[] = [];
+    const seenIds = new Set<number>();
+    const seenNames = new Set<string>();
+
+    for (const id of ev.artistIds || []) {
+      const match = byId.get(id);
+      if (match && !seenIds.has(id)) {
+        seenIds.add(id);
+        seenNames.add(match.name.trim().toLowerCase());
+        details.push(match);
+      }
+    }
+
+    for (const rawName of ev.artistLineup || []) {
+      const clean = String(rawName || "").trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seenNames.has(lower)) continue;
+      seenNames.add(lower);
+
+      const matchByName = byName.get(lower);
+      if (matchByName) {
+        details.push(matchByName);
+      } else {
+        details.push({
+          id: null,
+          name: clean,
+          profileImage: "",
+        });
+      }
+    }
+
+    return {
+      ...ev,
+      artistLineupDetails: details,
+    };
+  });
 }
 
 function generateSlug(title: string): string {
@@ -63,13 +183,21 @@ async function ensureEventsTable(): Promise<void> {
         language TEXT,
         duration TEXT,
         artist_lineup TEXT[] NOT NULL DEFAULT '{}',
+        artist_ids INT[] NOT NULL DEFAULT '{}',
         about TEXT NOT NULL,
         guidelines TEXT[] NOT NULL DEFAULT '{}',
+        performer_terms TEXT[] NOT NULL DEFAULT '{}',
+        audience_terms TEXT[] NOT NULL DEFAULT '{}',
+        gallery_images TEXT[] NOT NULL DEFAULT '{}',
         featured BOOLEAN NOT NULL DEFAULT false,
         status TEXT NOT NULL DEFAULT 'active',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS artist_ids INT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS performer_terms TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS audience_terms TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS gallery_images TEXT[] NOT NULL DEFAULT '{}';
     `);
 
     isTableInitialized = true;
@@ -129,8 +257,10 @@ router.get("/", async (req: Request, res: Response): Promise<void> => {
       .from(eventsTable)
       .where(whereClause);
 
+    const enrichedEvents = await enrichEventsWithArtists(events);
+
     res.json({
-      events,
+      events: enrichedEvents,
       total,
       limit,
       offset,
@@ -168,12 +298,18 @@ router.get("/:id", async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.json(event);
+    const [enriched] = await enrichEventsWithArtists([event]);
+    res.json(enriched || event);
   } catch (err) {
     console.error("Error fetching event:", err);
     res.status(500).json({ error: "Failed to fetch event" });
   }
 });
+
+function isDisplayDateToBeAnnounced(value: unknown): boolean {
+  const s = String(value || "").trim().toLowerCase();
+  return s === "tba" || s.includes("to be announced");
+}
 
 // -----------------------------------------------------------------------------
 // POST /api/events — Create a new event
@@ -202,15 +338,25 @@ router.post("/", async (req: Request, res: Response): Promise<void> => {
     language,
     duration,
     artistLineup,
+    artistIds,
     about,
     guidelines,
+    performerTerms,
+    audienceTerms,
+    galleryImages,
     featured,
     status,
   } = req.body;
 
-  if (!title || !category || !date || !time || !venue || !city || !about) {
+  const isTba = isDisplayDateToBeAnnounced(displayDate);
+  const cleanDate = date ? String(date).trim() : "";
+  const cleanTime = time ? String(time).trim() : "";
+
+  if (!title || !category || !venue || !city || !about || (!isTba && (!cleanDate || !cleanTime))) {
     res.status(400).json({
-      error: "Missing required fields: title, category, date, time, venue, city, about",
+      error: isTba
+        ? "Missing required fields: title, category, venue, city, about"
+        : "Missing required fields: title, category, date, time, venue, city, about",
     });
     return;
   }
@@ -225,8 +371,8 @@ router.post("/", async (req: Request, res: Response): Promise<void> => {
         title: String(title).trim(),
         subtitle: subtitle ? String(subtitle).trim() : null,
         category: String(category).trim(),
-        date: String(date).trim(),
-        time: String(time).trim(),
+        date: cleanDate,
+        time: cleanTime,
         displayDate: displayDate ? String(displayDate).trim() : null,
         venue: String(venue).trim(),
         address: address ? String(address).trim() : null,
@@ -241,8 +387,12 @@ router.post("/", async (req: Request, res: Response): Promise<void> => {
         language: language ? String(language).trim() : null,
         duration: duration ? String(duration).trim() : null,
         artistLineup: toStringArray(artistLineup),
+        artistIds: toNumberArray(artistIds),
         about: String(about).trim(),
         guidelines: toStringArray(guidelines),
+        performerTerms: toStringArray(performerTerms),
+        audienceTerms: toStringArray(audienceTerms),
+        galleryImages: toStringArray(galleryImages),
         featured: Boolean(featured),
         status: status ? String(status).trim() : "active",
       })
@@ -291,8 +441,12 @@ async function updateEventHandler(req: Request, res: Response): Promise<void> {
     language,
     duration,
     artistLineup,
+    artistIds,
     about,
     guidelines,
+    performerTerms,
+    audienceTerms,
+    galleryImages,
     featured,
     status,
   } = req.body;
@@ -326,8 +480,12 @@ async function updateEventHandler(req: Request, res: Response): Promise<void> {
     if (language !== undefined) updateData.language = String(language).trim();
     if (duration !== undefined) updateData.duration = String(duration).trim();
     if (artistLineup !== undefined) updateData.artistLineup = toStringArray(artistLineup);
+    if (artistIds !== undefined) updateData.artistIds = toNumberArray(artistIds);
     if (about !== undefined) updateData.about = String(about).trim();
     if (guidelines !== undefined) updateData.guidelines = toStringArray(guidelines);
+    if (performerTerms !== undefined) updateData.performerTerms = toStringArray(performerTerms);
+    if (audienceTerms !== undefined) updateData.audienceTerms = toStringArray(audienceTerms);
+    if (galleryImages !== undefined) updateData.galleryImages = toStringArray(galleryImages);
     if (featured !== undefined) updateData.featured = Boolean(featured);
     if (status !== undefined) updateData.status = String(status).trim();
 

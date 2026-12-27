@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { Link } from "wouter";
+import { useQuery } from "@tanstack/react-query";
 import {
   Calendar,
   MapPin,
@@ -9,53 +10,50 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { CURATED_EVENTS, type EventItem } from "@/lib/eventsData";
+import { type EventItem } from "@/lib/eventsData";
+import { getApiBase } from "@/lib/api";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+export async function fetchEventCategoriesList(): Promise<string[]> {
+  try {
+    const res = await fetch(`${getApiBase()}/api/event-categories`);
+    const data = await res.json();
+    const cats = Array.isArray(data) ? data : data?.categories;
+    if (Array.isArray(cats) && cats.length > 0) {
+      return ["All Events", ...cats.map((c: any) => c.name)];
+    }
+  } catch {
+    // Fallback below
+  }
+  return ["All Events"];
+}
+
+export async function fetchLiveEventsList(limit = 50): Promise<EventItem[]> {
+  try {
+    const res = await fetch(`${getApiBase()}/api/events?limit=${limit}`);
+    const data = await res.json();
+    const evs = Array.isArray(data) ? data : data?.events;
+    return Array.isArray(evs) ? evs : [];
+  } catch {
+    return [];
+  }
+}
 
 export function EventsSection() {
   const [selectedCategory, setSelectedCategory] = useState<string>("All Events");
   const [selectedCity, setSelectedCity] = useState<string>("All Cities");
   const [viewAll, setViewAll] = useState<boolean>(false);
 
-  const [categoriesList, setCategoriesList] = useState<string[]>(["All Events"]);
-  const [liveEvents, setLiveEvents] = useState<EventItem[]>([]);
-  const [hasLoaded, setHasLoaded] = useState<boolean>(false);
+  const { data: categoriesList = ["All Events"] } = useQuery<string[]>({
+    queryKey: ["event-categories"],
+    queryFn: fetchEventCategoriesList,
+    staleTime: 60_000,
+  });
 
-  // Fetch dynamic categories and live events
-  useEffect(() => {
-    fetch(`${API_BASE}/api/event-categories`)
-      .then((r) => r.json())
-      .then((data) => {
-        const cats = Array.isArray(data) ? data : data?.categories;
-        if (Array.isArray(cats) && cats.length > 0) {
-          const names = cats.map((c: any) => c.name);
-          setCategoriesList(["All Events", ...names]);
-        } else {
-          setCategoriesList(["All Events"]);
-        }
-      })
-      .catch(() => {
-        setCategoriesList(["All Events"]);
-      });
-
-    fetch(`${API_BASE}/api/events?limit=50`)
-      .then((r) => r.json())
-      .then((data) => {
-        const evs = Array.isArray(data) ? data : data?.events;
-        if (Array.isArray(evs)) {
-          setLiveEvents(evs);
-        } else {
-          setLiveEvents([]);
-        }
-      })
-      .catch(() => {
-        setLiveEvents([]);
-      })
-      .finally(() => {
-        setHasLoaded(true);
-      });
-  }, []);
+  const { data: liveEvents = [] } = useQuery<EventItem[]>({
+    queryKey: ["events", "list", 50],
+    queryFn: () => fetchLiveEventsList(50),
+    staleTime: 30_000,
+  });
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState<boolean>(false);
@@ -284,11 +282,15 @@ function EventCard({ event }: { event: EventItem }) {
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent pt-8 pb-3 px-3.5 z-10">
           <div className="flex items-center gap-1.5 text-white/95 text-xs font-bold tracking-tight">
             <Calendar className="w-3.5 h-3.5 text-white/80 shrink-0" />
-            <span>{event.displayDate}</span>
-            <span className="text-white/40">·</span>
-            <span className="font-medium text-white/80">
-              {event.time.split(" ")[0]} {event.time.split(" ")[1]}
-            </span>
+            <span>{event.displayDate || event.date || "To be announced"}</span>
+            {event.time && event.time.trim() ? (
+              <>
+                <span className="text-white/40">·</span>
+                <span className="font-medium text-white/80">
+                  {event.time.split(" ").slice(0, 2).join(" ")}
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
       </div>

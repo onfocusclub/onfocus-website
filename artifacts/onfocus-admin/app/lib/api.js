@@ -283,6 +283,23 @@ export async function deleteAdminStaff(id, token) {
 }
 
 // -----------------------------------------------------------------------------
+// Listed Artists Lookup (for Event Artist Lineup Selector)
+// -----------------------------------------------------------------------------
+export async function fetchListedArtists({ search = "", limit = 500 } = {}) {
+  const query = new URLSearchParams();
+  query.set("type", "artist");
+  query.set("limit", String(limit));
+  if (search && search.trim()) {
+    query.set("search", search.trim());
+  }
+  const res = await fetch(`${API_BASE}/api/listings?${query.toString()}`);
+  const data = await safeJson(res, "Failed to load listed artists");
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.listings)) return data.listings;
+  return [];
+}
+
+// -----------------------------------------------------------------------------
 // Cloudinary Image Upload from Device
 // -----------------------------------------------------------------------------
 export async function uploadEventImage(file, token) {
