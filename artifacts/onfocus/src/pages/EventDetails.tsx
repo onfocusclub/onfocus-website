@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { TicketQrSvg } from "@/components/TicketQrSvg";
 import { useParams, Link, useLocation } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
@@ -21,17 +22,28 @@ import {
   Copy,
   Lock,
   Mic,
+  ChevronRight,
+  Hourglass,
+  Languages,
+  Theater,
+  X,
 } from "lucide-react";
 import { SiWhatsapp } from "react-icons/si";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/AuthContext";
-import { getEventById, CURATED_EVENTS, type EventItem } from "@/lib/eventsData";
+import { getEventById, CURATED_EVENTS, type EventItem, type ArtistLineupDetail } from "@/lib/eventsData";
 import { getApiBase, parseSafeJson } from "@/lib/api";
 
 type Step = "details" | "form" | "confirm" | "ticket";
 type CategoryType = "Performer" | "Audience";
+type TermItem = {
+  id: number | string;
+  audienceType: "performer" | "audience";
+  title?: string;
+  content: string;
+};
 
 function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -48,48 +60,89 @@ function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
+export function normalizeEventPayload(data: any): EventItem {
+  return {
+    ...data,
+    performerPrice: data.performerPrice ?? data.performer_price ?? 0,
+    audiencePrice: data.audiencePrice ?? data.audience_price ?? 0,
+    bannerImage: data.bannerImage ?? data.banner_image ?? data.image,
+    artistLineup: data.artistLineup ?? data.artist_lineup ?? [],
+    artistIds: data.artistIds ?? data.artist_ids ?? [],
+    artistLineupDetails: data.artistLineupDetails ?? data.artist_lineup_details ?? [],
+    displayDate: data.displayDate ?? data.display_date ?? data.date,
+    performerTerms: data.performerTerms ?? data.performer_terms ?? [],
+    audienceTerms: data.audienceTerms ?? data.audience_terms ?? [],
+    galleryImages: data.galleryImages ?? data.gallery_images ?? [],
+  };
+}
+
+export async function fetchEventByIdForQuery(eventId: string): Promise<EventItem | null> {
+  const API_BASE = getApiBase();
+  const r = await fetch(`${API_BASE}/api/events/${encodeURIComponent(eventId)}`);
+  const data = await parseSafeJson(r, "Failed to load event details");
+  if (!r.ok) {
+    if (r.status === 404) return null;
+    throw new Error(data?.error || "Failed to load event details");
+  }
+  if (data && (data.id || data.slug)) {
+    return normalizeEventPayload(data);
+  }
+  return null;
+}
+
+export async function fetchEventTermsForQuery(
+  eventId: string
+): Promise<{ performer: TermItem[]; audience: TermItem[] }> {
+  try {
+    const API_BASE = getApiBase();
+    const r = await fetch(`${API_BASE}/api/terms?eventId=${encodeURIComponent(eventId)}`);
+    const data = await parseSafeJson(r, "Failed to load terms");
+    if (!r.ok) return { performer: [], audience: [] };
+    const list: TermItem[] = Array.isArray(data?.terms) ? data.terms : [];
+    return {
+      performer: list.filter((t) => String(t.audienceType).toLowerCase() === "performer"),
+      audience: list.filter((t) => String(t.audienceType).toLowerCase() === "audience"),
+    };
+  } catch {
+    return { performer: [], audience: [] };
+  }
+}
+
 export function EventDetails() {
   const params = useParams<{ id: string }>();
   const [, navigate] = useLocation();
   const { user, isLoading: isAuthLoading, openModal } = useAuth();
+  const eventIdParam = params?.id || "";
 
-  const [liveEvent, setLiveEvent] = useState<EventItem | null>(() => getEventById(params?.id || "") || null);
-  const [isLoadingEvent, setIsLoadingEvent] = useState<boolean>(!liveEvent);
-  const [eventLoadError, setEventLoadError] = useState<string>("");
+  const staticFallback = getEventById(eventIdParam) || null;
+  const eventQuery = useQuery<EventItem | null>({
+    queryKey: ["event", eventIdParam],
+    enabled: Boolean(eventIdParam),
+    queryFn: () => fetchEventByIdForQuery(eventIdParam),
+    staleTime: 30_000,
+    retry: false,
+  });
 
-  useEffect(() => {
-    if (params?.id) {
-      const API_BASE = getApiBase();
-      setEventLoadError("");
-      fetch(`${API_BASE}/api/events/${params.id}`)
-        .then(async (r) => {
-          const data = await parseSafeJson(r, "Failed to load event details");
-          if (!r.ok) {
-            if (r.status === 404) return null;
-            throw new Error(data?.error || "Failed to load event details");
-          }
-          return data;
-        })
-        .then((data) => {
-          if (data && (data.id || data.slug)) {
-            setLiveEvent({
-              ...data,
-              performerPrice: data.performerPrice ?? data.performer_price ?? 0,
-              audiencePrice: data.audiencePrice ?? data.audience_price ?? 0,
-              bannerImage: data.bannerImage ?? data.banner_image ?? data.image,
-              artistLineup: data.artistLineup ?? data.artist_lineup ?? [],
-              displayDate: data.displayDate ?? data.display_date ?? data.date,
-            });
-          }
-        })
-        .catch((err: any) => {
-          if (!liveEvent) {
-            setEventLoadError(err?.message || "Unable to connect to event server.");
-          }
-        })
-        .finally(() => setIsLoadingEvent(false));
-    }
-  }, [params?.id]);
+  const termsQuery = useQuery<{ performer: TermItem[]; audience: TermItem[] }>({
+    queryKey: ["event-terms", eventIdParam],
+    enabled: Boolean(eventIdParam),
+    queryFn: () => fetchEventTermsForQuery(eventIdParam),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const liveEvent: EventItem | null = eventQuery.data ?? staticFallback;
+  const isLoadingEvent =
+    !liveEvent &&
+    Boolean(eventIdParam) &&
+    eventQuery.isPending &&
+    !eventQuery.error;
+  const eventLoadError =
+    !liveEvent && eventQuery.error
+      ? (eventQuery.error as any)?.message || "Unable to connect to event server."
+      : "";
+  const roleTerms = termsQuery.data ?? { performer: [], audience: [] };
+  const [fallbackArtistsMap, setFallbackArtistsMap] = useState<Record<string, ArtistLineupDetail>>({});
 
   const event = liveEvent;
 
@@ -112,6 +165,47 @@ export function EventDetails() {
       setCity(event.city);
     }
   }, [event]);
+
+  // Fallback artist lookup if event API returned names without artistLineupDetails (e.g. un-restarted server)
+  useEffect(() => {
+    if (!liveEvent) return;
+    const names = liveEvent.artistLineup || [];
+    const details = liveEvent.artistLineupDetails || [];
+    const needsFallback =
+      names.length > 0 &&
+      (details.length === 0 || details.some((d) => !d.profileImage && !d.coverImage));
+
+    if (!needsFallback) return;
+
+    let cancelled = false;
+    const API_BASE = getApiBase();
+    fetch(`${API_BASE}/api/listings?type=artist&limit=50`)
+      .then((r) => parseSafeJson(r, "Failed to load artists"))
+      .then((data) => {
+        if (cancelled) return;
+        const rows = Array.isArray(data?.listings) ? data.listings : [];
+        const map: Record<string, ArtistLineupDetail> = {};
+        for (const a of rows) {
+          if (a?.name) {
+            map[String(a.name).trim().toLowerCase()] = {
+              id: a.id,
+              name: a.name,
+              category: a.category,
+              city: a.city,
+              profileImage: a.profileImage || a.profile_image || a.coverImage || a.cover_image || "",
+              coverImage: a.coverImage || a.cover_image || "",
+              verified: Boolean(a.verified),
+            };
+          }
+        }
+        setFallbackArtistsMap(map);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [liveEvent]);
 
   useEffect(() => {
     if (step === "form" && !isAuthLoading && !user) {
@@ -145,6 +239,12 @@ export function EventDetails() {
 
   // Scanner preview modal toggle (screens 5, 6, 7 from Performert.jpg.jpeg)
   const [showScannerPreview, setShowScannerPreview] = useState(false);
+
+  // Event Page UI sheets & toggles (matching UI On Focus Club mockups)
+  const [showCategorySheet, setShowCategorySheet] = useState(false);
+  const [showTermsSheet, setShowTermsSheet] = useState(false);
+  const [aboutExpanded, setAboutExpanded] = useState(false);
+  const [showAllGallery, setShowAllGallery] = useState(false);
 
   // Payment Gateway & Idempotency Key state
   const [isSavingRegistration, setIsSavingRegistration] = useState(false);
@@ -207,8 +307,8 @@ export function EventDetails() {
         stateStep && ["details", "form", "confirm", "ticket"].includes(stateStep)
           ? stateStep
           : paramStep && ["details", "form", "confirm", "ticket"].includes(paramStep)
-          ? paramStep
-          : "details";
+            ? paramStep
+            : "details";
 
       setStep(targetStep);
       window.scrollTo({ top: targetStep === "form" ? 400 : 0, behavior: "smooth" });
@@ -325,6 +425,7 @@ export function EventDetails() {
   };
 
   const handleSelectCategory = (category: CategoryType) => {
+    setShowCategorySheet(false);
     setChosenCategory(category);
     setIdempotencyKey("");
     setFormSaveError("");
@@ -469,7 +570,7 @@ export function EventDetails() {
         currency: orderData.currency || "INR",
         name: "OnFocus Events",
         description: `${chosenCategory} Ticket for ${event.title}`,
-        image: event.image || "/favicon.ico",
+        image: event.image || "/logo.png",
         order_id: orderData.orderId,
         prefill: {
           name: fullName,
@@ -600,213 +701,356 @@ export function EventDetails() {
         </div>
       </div> */}
 
-      <div className="container mx-auto px-4 sm:px-6 md:px-8 max-w-5xl">
+      <div className={`container mx-auto px-4 sm:px-6 md:px-8 ${step === "details" ? "max-w-3xl" : "max-w-5xl"}`}>
         {/* =========================================================================
-            STEP 1: DETAILS & CATEGORY SELECTION (Screen 1 from Performert.jpg.jpeg)
+            STEP 1: EVENT PAGE (Matching UI On Focus Club / Event Page.png)
            ========================================================================= */}
         {step === "details" && (
           <motion.div
-            initial={{ opacity: 0, y: 15 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4 }}
-            className="space-y-10"
+            transition={{ duration: 0.35 }}
+            className="space-y-6 pb-8"
           >
-            {/* HERO SECTION: High-impact Event Banner */}
-            <div className="relative aspect-[16/9] md:aspect-[21/9] w-full rounded-2xl md:rounded-3xl overflow-hidden bg-muted shadow-lg border border-border/60">
+            {/* 1. HERO EVENT BANNER */}
+            <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden bg-muted shadow-sm border border-border/50">
               <img
                 src={event.bannerImage || event.image}
                 alt={event.title}
                 className="w-full h-full object-cover"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/20" />
-
-              {/* Floating Badges */}
-              {/* <div className="absolute top-4 left-4 sm:top-6 sm:left-6 flex items-center gap-2">
-                <Badge className="bg-black/60 backdrop-blur-md text-white border-0 text-xs font-semibold px-3 py-1 rounded-full">
-                  {event.category}
-                </Badge>
-                {event.tag && (
-                  <Badge className="bg-white text-black border-0 text-xs font-bold px-3 py-1 rounded-full shadow-sm">
-                    {event.tag}
-                  </Badge>
-                )}
-              </div> */}
-
-              {/* Banner Details Overlay */}
-              {/* <div className="absolute bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6 text-white max-w-3xl">
-                <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold tracking-wide uppercase text-white/90 mb-1.5">
-                  <Calendar className="w-4 h-4" />
-                  <span>{event.displayDate}</span>
-                  <span className="text-white/40">·</span>
-                  <Clock className="w-4 h-4 ml-1" />
-                  <span>{event.time}</span>
-                </div>
-                <h1 className="text-2xl sm:text-4xl md:text-5xl font-bold tracking-tight text-white leading-tight">
-                  {event.title}
-                </h1>
-                <p className="text-xs sm:text-sm text-white/80 mt-2 line-clamp-2 sm:line-clamp-none max-w-2xl">
-                  {event.subtitle}
-                </p>
-              </div> */}
             </div>
 
-            {/* EVENT DETAILS GRID */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              {/* Left 2 Cols: Description, Info & Guidelines */}
-              <div className="lg:col-span-2 space-y-8">
-                {/* Event Name, Date, Venue Summary Strip */}
-                <div className="bg-muted/30 border border-border/60 rounded-2xl p-6">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-background border border-border/60 flex items-center justify-center shrink-0">
-                        <Calendar className="w-5 h-5 text-foreground" />
-                      </div>
-                      <div>
-                        <p className="text-xs uppercase font-bold text-muted-foreground tracking-wider">Date & Time</p>
-                        <p className="text-sm font-semibold text-foreground mt-0.5">{event.date}</p>
-                        <p className="text-xs text-muted-foreground">{event.time}</p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-background border border-border/60 flex items-center justify-center shrink-0">
-                        <MapPin className="w-5 h-5 text-foreground" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs uppercase font-bold text-muted-foreground tracking-wider">Venue & City</p>
-                        <p className="text-sm font-semibold text-foreground mt-0.5 truncate">{event.venue}</p>
-                        <p className="text-xs text-muted-foreground truncate">{event.address}</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* About the Event */}
-                <div>
-                  <h2 className="text-xl font-bold tracking-tight text-foreground mb-3">About the Event</h2>
-                  <p className="text-sm md:text-base text-muted-foreground leading-relaxed whitespace-pre-line">
-                    {event.about}
-                  </p>
-
-                  <div className="mt-4 flex flex-wrap items-center gap-4 text-xs font-medium text-muted-foreground">
-                    <div>
-                      <strong className="text-foreground">Language:</strong> {event.language}
-                    </div>
-                    <div>·</div>
-                    <div>
-                      <strong className="text-foreground">Genre:</strong> {event.genre}
-                    </div>
-                    <div>·</div>
-                    <div>
-                      <strong className="text-foreground">Duration:</strong> {event.duration}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Featured Artists Lineup */}
-                <div>
-                  <h3 className="text-lg font-bold tracking-tight text-foreground mb-3">Featured Artists & Lineup</h3>
-                  <div className="flex flex-wrap gap-2.5">
-                    {event.artistLineup.map((artist, idx) => (
-                      <div
-                        key={idx}
-                        className="inline-flex items-center gap-2 bg-muted/60 border border-border/50 rounded-full px-4 py-2 text-xs md:text-sm font-medium text-foreground"
+            {/* 2. EVENT TITLE & DARK TAG PILLS */}
+            <div className="space-y-2.5">
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
+                {event.title}
+              </h1>
+              {(() => {
+                const rawTags = [
+                  event.category,
+                  ...(event.genre ? String(event.genre).split(/[,/|&]+/) : []),
+                  event.tag && event.tag.toLowerCase() !== "filling fast" ? event.tag : "",
+                  "Live Event",
+                ]
+                  .map((t) => String(t || "").trim())
+                  .filter(Boolean);
+                const uniqueTags = Array.from(new Set(rawTags));
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {uniqueTags.map((tagItem) => (
+                      <span
+                        key={tagItem}
+                        className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-zinc-950 text-white text-[11px] font-medium"
                       >
-                        <Users className="w-4 h-4 text-muted-foreground" />
-                        <span>{artist}</span>
-                      </div>
+                        {tagItem}
+                      </span>
                     ))}
                   </div>
-                </div>
+                );
+              })()}
+            </div>
 
-                {/* Guidelines & Terms */}
-                {event.guidelines && event.guidelines.length > 0 && (
-                  <div>
-                    <h3 className="text-lg font-bold tracking-tight text-foreground mb-3">Event Guidelines & T&C</h3>
-                    <ul className="space-y-2 text-xs md:text-sm text-muted-foreground">
-                      {event.guidelines.map((rule, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="h-1.5 w-1.5 rounded-full bg-foreground mt-2 shrink-0" />
-                          <span>{rule}</span>
-                        </li>
-                      ))}
-                    </ul>
+            {/* 3. UNIFIED INFO SUMMARY CARD (DATE, TIME, AGE LIMIT, LANGUAGE, CATEGORY, DURATION, VENUE & CITY) */}
+            <div className="bg-white border border-border/80 rounded-2xl p-4 sm:p-5 shadow-2xs">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-4">
+                {/* DATE */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Calendar className="w-4 h-4" />
                   </div>
-                )}
-              </div>
-
-              {/* Right Col: CHOOSE CATEGORY (Performer & Audience - Pixel-perfect match to Performert.jpg.jpeg) */}
-              <div className="lg:col-span-1">
-                <div className="sticky top-28 bg-white border border-border shadow-md rounded-2xl p-6 space-y-6">
-                  <div>
-                    <span className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                      Pass Reservation
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Date
                     </span>
-                    <h3 className="text-2xl font-bold tracking-tight text-foreground mt-1">
-                      Choose Category
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Select how you would like to participate in {event.title}.
-                    </p>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      {event.displayDate || event.date || "To Be Announced"}
+                    </span>
                   </div>
+                </div>
 
-                  {/* The Two Category Buttons (Performert.jpg.jpeg design) */}
-                  <div className="space-y-3">
-                    {/* Performer Card Button */}
-                    <div
-                      onClick={() => handleSelectCategory("Performer")}
-                      className="group p-4 rounded-xl border-2 border-border/70 hover:border-foreground bg-muted/20 hover:bg-muted/40 transition-all cursor-pointer relative"
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold tracking-wider uppercase text-muted-foreground">
-                          On-Stage Slot
-                        </span>
-                        <span className="text-sm font-bold text-foreground">
-                          {event.performerPrice === 0 ? "Free Slot" : `₹${event.performerPrice}`}
-                        </span>
-                      </div>
-                      <Button
-                        type="button"
-                        className="w-full rounded-full font-bold h-12 text-sm bg-foreground text-background hover:bg-foreground/90 transition-all"
-                      >
-                        Performer
-                      </Button>
-                      <p className="text-[11px] text-muted-foreground text-center mt-2">
-                        For poets, singers, comedians, bands & creators.
-                      </p>
-                    </div>
-
-                    {/* Audience Card Button */}
-                    <div
-                      onClick={() => handleSelectCategory("Audience")}
-                      className="group p-4 rounded-xl border-2 border-border/70 hover:border-foreground bg-muted/20 hover:bg-muted/40 transition-all cursor-pointer relative"
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-bold tracking-wider uppercase text-muted-foreground">
-                          Guest Entry
-                        </span>
-                        <span className="text-sm font-bold text-foreground">
-                          {event.audiencePrice === 0 ? "Free RSVP" : `₹${event.audiencePrice}`}
-                        </span>
-                      </div>
-                      <Button
-                        type="button"
-                        className="w-full rounded-full font-bold h-12 text-sm bg-foreground text-background hover:bg-foreground/90 transition-all"
-                      >
-                        Audience
-                      </Button>
-                      <p className="text-[11px] text-muted-foreground text-center mt-2">
-                        Attend with friends & family to watch and enjoy.
-                      </p>
-                    </div>
+                {/* TIME */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Clock className="w-4 h-4" />
                   </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Time
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      {event.time && event.time.trim() ? event.time : "To Be Announced"}
+                    </span>
+                  </div>
+                </div>
 
-                  <div className="pt-2 border-t border-border/50 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span>Instant Digital Pass · OnFocus Verified</span>
+                {/* AGE LIMIT */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Age Limit
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      16+
+                    </span>
+                  </div>
+                </div>
+
+                {/* LANGUAGE */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Languages className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Language
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      {event.language || "Hindi, English"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* EVENT CATEGORY */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Theater className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Event Category
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      {event.category}
+                    </span>
+                  </div>
+                </div>
+
+                {/* DURATION */}
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <Hourglass className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Duration
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block truncate">
+                      {event.duration || "3 Hours"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* VENUE & CITY */}
+                <div className="col-span-2 flex items-center gap-3 min-w-0 pt-1">
+                  <div className="w-9 h-9 rounded-xl border border-zinc-200 bg-white flex items-center justify-center shrink-0 text-zinc-800">
+                    <MapPin className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                      Venue & City
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-foreground block">
+                      {[event.venue, event.city].filter(Boolean).join(", ") || "To Be Announced"}
+                    </span>
+                    {event.address && (
+                      <span className="text-[11px] text-muted-foreground block truncate">
+                        {event.address}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* 4. ABOUT THE EVENT (with Read More / Read Less toggle) */}
+            <div className="space-y-2.5 pt-2 border-t border-border/50">
+              <h2 className="text-xl font-bold tracking-tight text-foreground">
+                About the Event
+              </h2>
+              <p
+                className={`text-xs sm:text-sm text-foreground/85 leading-relaxed whitespace-pre-line ${
+                  !aboutExpanded && event.about && event.about.length > 260 ? "line-clamp-5" : ""
+                }`}
+              >
+                {event.about}
+              </p>
+              {event.about && event.about.length > 260 && (
+                <button
+                  type="button"
+                  onClick={() => setAboutExpanded((prev) => !prev)}
+                  className="text-xs font-medium text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer"
+                >
+                  {aboutExpanded ? "Read Less" : "Read More"}
+                </button>
+              )}
+            </div>
+
+            {/* 5. FEATURED ARTIST & LINEUP (Circular Portraits matching Event Page.png) */}
+            {(() => {
+              const baseItems =
+                event.artistLineupDetails && event.artistLineupDetails.length > 0
+                  ? event.artistLineupDetails
+                  : (event.artistLineup || []).map((name) => ({
+                      id: null,
+                      name,
+                      profileImage: "",
+                      coverImage: "",
+                      category: null,
+                      city: null,
+                      verified: false,
+                    }));
+
+              const lineupItems = baseItems.map((item) => {
+                if (item.profileImage || item.coverImage) return item;
+                const fb = fallbackArtistsMap[String(item.name || "").trim().toLowerCase()];
+                return fb ? { ...item, ...fb } : item;
+              });
+
+              if (lineupItems.length === 0) return null;
+
+              return (
+                <div className="space-y-3 pt-2 border-t border-border/50">
+                  <h2 className="text-xl font-bold tracking-tight text-foreground">
+                    Featured Artist & Lineup
+                  </h2>
+                  <div className="flex items-start gap-5 overflow-x-auto pb-2 scrollbar-none">
+                    {lineupItems.map((artist, idx) => {
+                      const avatarUrl = artist.profileImage || artist.coverImage || "";
+                      const initials = String(artist.name || "A")
+                        .split(" ")
+                        .map((n) => n[0])
+                        .slice(0, 2)
+                        .join("")
+                        .toUpperCase();
+
+                      const portraitCard = (
+                        <div className="w-20 sm:w-24 flex flex-col items-center text-center gap-2 shrink-0 group">
+                          {avatarUrl ? (
+                            <img
+                              src={avatarUrl}
+                              alt={artist.name}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                              className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-2 border-zinc-200 bg-zinc-900 shadow-xs transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-zinc-900 text-white border-2 border-zinc-200 flex items-center justify-center text-lg font-bold shadow-xs">
+                              {initials}
+                            </div>
+                          )}
+                          <div className="w-full min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-foreground truncate leading-tight">
+                              {artist.name}
+                            </p>
+                            {artist.category && (
+                              <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                                {artist.category}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+
+                      return artist.id ? (
+                        <Link key={`${artist.id}-${idx}`} href={`/listing/${artist.id}`}>
+                          {portraitCard}
+                        </Link>
+                      ) : (
+                        <div key={`${artist.name}-${idx}`}>{portraitCard}</div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 6. GALLERY SECTION (Matching Event Page.png) */}
+            {(() => {
+              const adminGallery = Array.isArray(event.galleryImages)
+                ? event.galleryImages.filter((u): u is string => Boolean(u && String(u).trim()))
+                : [];
+              const artistCovers = (event.artistLineupDetails || [])
+                .map((a) => a.coverImage)
+                .filter((u): u is string => Boolean(u));
+              const galleryPool = Array.from(
+                new Set(
+                  adminGallery.length > 0
+                    ? adminGallery
+                    : [event.bannerImage, event.image, ...artistCovers].filter((u): u is string => Boolean(u))
+                )
+              );
+
+              if (galleryPool.length === 0) return null;
+
+              return (
+                <div className="space-y-3 pt-2 border-t border-border/50">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xl font-bold tracking-tight text-foreground">
+                      Gallery
+                    </h2>
+                    {galleryPool.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllGallery((prev) => !prev)}
+                        className="text-xs font-medium text-foreground underline underline-offset-4 cursor-pointer"
+                      >
+                        {showAllGallery ? "Show less" : "View all>>"}
+                      </button>
+                    )}
+                  </div>
+
+                  {showAllGallery ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {galleryPool.map((imgUrl, i) => (
+                        <div
+                          key={`${imgUrl}-${i}`}
+                          className="aspect-[16/10] rounded-2xl overflow-hidden bg-muted border border-border/60"
+                        >
+                          <img
+                            src={imgUrl}
+                            alt={`${event.title} gallery ${i + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-none">
+                      {galleryPool.map((imgUrl, i) => (
+                        <div
+                          key={`${imgUrl}-${i}`}
+                          className="w-64 sm:w-72 aspect-[16/10] rounded-2xl overflow-hidden bg-muted border border-border/60 shrink-0"
+                        >
+                          <img
+                            src={imgUrl}
+                            alt={`${event.title} gallery ${i + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 7. TERMS & CONDITIONS BUTTON ROW (Opens T&C Bottom Sheet matching T&C.png) */}
+            <div className="pt-2 border-t border-border/50">
+              <button
+                type="button"
+                onClick={() => setShowTermsSheet(true)}
+                className="w-full bg-white border border-border/80 rounded-xl px-4 py-3.5 flex items-center justify-between text-left hover:bg-muted/30 transition-colors shadow-2xs cursor-pointer"
+              >
+                <span className="text-sm font-medium text-foreground">
+                  Terms & Conditions
+                </span>
+                <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+              </button>
             </div>
           </motion.div>
         )}
@@ -842,7 +1086,9 @@ export function EventDetails() {
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
               <div className="absolute bottom-3 left-4 right-4 text-white">
                 <h3 className="text-lg font-bold truncate">{event.title}</h3>
-                <p className="text-xs text-white/80">{event.date} | {event.time}</p>
+                <p className="text-xs text-white/80">
+                  {[event.displayDate || event.date || "To be announced", event.time].filter(Boolean).join(" | ")}
+                </p>
               </div>
             </div>
 
@@ -1095,6 +1341,45 @@ export function EventDetails() {
                 </div>
               </div> */}
 
+              {/* ROLE-SPECIFIC TERMS & CONDITIONS */}
+              {(() => {
+                const roleEventLines: TermItem[] = (
+                  chosenCategory === "Performer" ? event.performerTerms || [] : event.audienceTerms || []
+                ).map((line, idx) => ({
+                  id: `form-ev-${idx}`,
+                  audienceType: chosenCategory === "Performer" ? "performer" : "audience",
+                  content: line,
+                }));
+                const roleGlobalList =
+                  chosenCategory === "Performer" ? roleTerms.performer : roleTerms.audience;
+                const activeTerms = [...roleEventLines, ...roleGlobalList];
+
+                if (activeTerms.length === 0) return null;
+
+                return (
+                  <div className="rounded-xl border border-border/80 bg-muted/20 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                        {chosenCategory} Terms & Conditions
+                      </span>
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Please read before continuing
+                      </span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-2 pr-1 text-xs text-muted-foreground">
+                      {activeTerms.map((term) => (
+                        <div key={term.id} className="bg-white rounded-lg border border-border/60 p-3">
+                          {term.title && (
+                            <p className="font-semibold text-foreground mb-0.5">{term.title}</p>
+                          )}
+                          <p className="leading-relaxed whitespace-pre-line">{term.content}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* TERMS AGREEMENT */}
               <div className="pt-2">
                 <label className="flex items-center gap-2.5 text-xs text-foreground cursor-pointer select-none">
@@ -1105,7 +1390,8 @@ export function EventDetails() {
                     className="w-4 h-4 accent-foreground rounded"
                   />
                   <span>
-                    I agree with the event <strong>Terms & Conditions</strong> and venue rules.
+                    I agree with the{" "}
+                    <strong>{chosenCategory} Terms & Conditions</strong> and venue rules.
                   </span>
                 </label>
               </div>
@@ -1167,7 +1453,9 @@ export function EventDetails() {
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h3 className="font-bold text-base text-foreground">{event.title}</h3>
-                  <p className="text-xs text-muted-foreground mt-0.5">{event.date} | {event.time}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {[event.displayDate || event.date || "To be announced", event.time].filter(Boolean).join(" | ")}
+                  </p>
                   <p className="text-xs text-muted-foreground mt-0.5">{event.venue}, {event.city}</p>
                 </div>
                 <Badge className="bg-foreground text-background border-0 text-xs font-semibold px-2.5 py-0.5 rounded-full shrink-0">
@@ -1425,7 +1713,9 @@ export function EventDetails() {
                           {event.title}
                         </h3>
                         <p className="text-xs text-white/85 mt-1">
-                          {event.displayDate || event.date} · {event.time} · {event.city}
+                          {[event.displayDate || event.date || "To be announced", event.time, event.city]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </p>
                       </div>
                     </div>
@@ -1468,7 +1758,9 @@ export function EventDetails() {
                           {event.title}
                         </h3>
                         <p className="text-xs text-white/85 truncate">
-                          {event.displayDate || event.date} · {event.time} · {event.city}
+                          {[event.displayDate || event.date || "To be announced", event.time, event.city]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </p>
 
                         <div className="flex items-center justify-between gap-2 pt-1.5 flex-wrap">
@@ -1730,6 +2022,206 @@ export function EventDetails() {
                 Proceed
               </Button>
             </motion.div>
+          </div>
+        )}
+
+        {/* =========================================================================
+            STICKY BOTTOM BOOKING BAR (Matching Event Page.png)
+           ========================================================================= */}
+        {step === "details" && (
+          <div className="fixed bottom-0 inset-x-0 z-40 bg-white border-t border-zinc-200 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] no-print">
+            <div className="max-w-3xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-base sm:text-lg font-extrabold text-zinc-950 leading-tight">
+                  {event.price ||
+                    (event.audiencePrice === 0 && event.performerPrice === 0
+                      ? "Free Entry"
+                      : `₹${Math.min(
+                          event.audiencePrice ?? 0,
+                          event.performerPrice ?? 0
+                        )} onwards`)}
+                </p>
+                <p className="text-xs font-semibold text-amber-600 mt-0.5">
+                  {event.tag || "Filling Fast"}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowCategorySheet(true)}
+                className="px-7 sm:px-9 h-11 rounded-xl bg-[#3B0764] hover:bg-[#2E054E] text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer"
+              >
+                Book Now
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* =========================================================================
+            CHOOSE CATEGORY BOTTOM SHEET (Matching Bottom Sheet when click on Book now.png)
+           ========================================================================= */}
+        {showCategorySheet && (
+          <div
+            className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
+            onClick={() => setShowCategorySheet(false)}
+          >
+            <div
+              className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl px-6 pt-3 pb-7 space-y-5 shadow-2xl animate-in slide-in-from-bottom-4 duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-12 h-1 rounded-full bg-zinc-300 mx-auto" />
+
+              <h3 className="text-2xl font-extrabold text-zinc-950 text-center tracking-tight">
+                Choose Category
+              </h3>
+
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory("Performer")}
+                  className="w-full h-14 rounded-2xl bg-[#3B0764] hover:bg-[#2E054E] text-white font-bold text-base flex items-center justify-center relative px-5 shadow-sm transition-colors cursor-pointer"
+                >
+                  <span>Performer</span>
+                  <span className="absolute right-5 text-xs font-semibold text-white/85">
+                    {event.performerPrice === 0 ? "Free" : `₹${event.performerPrice}`}
+                  </span>
+                </button>
+
+                <div className="relative flex items-center justify-center">
+                  <div className="absolute inset-x-0 border-t border-zinc-200" />
+                  <span className="relative px-3 bg-white text-xs font-medium text-zinc-500">
+                    Or
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory("Audience")}
+                  className="w-full h-14 rounded-2xl bg-[#0B0B0C] hover:bg-zinc-900 text-white font-bold text-base flex items-center justify-center relative px-5 shadow-sm transition-colors cursor-pointer"
+                >
+                  <span>Audience</span>
+                  <span className="absolute right-5 text-xs font-semibold text-white/80">
+                    {event.audiencePrice === 0 ? "Free" : `₹${event.audiencePrice}`}
+                  </span>
+                </button>
+              </div>
+
+              <div className="pt-1 flex items-center justify-center gap-2 text-xs text-zinc-600">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Instant Digital Pass · <strong className="text-zinc-950">OnFocus Verified</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* =========================================================================
+            TERMS & CONDITIONS SHEET (Matching T&C.png)
+           ========================================================================= */}
+        {showTermsSheet && (
+          <div
+            className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
+            onClick={() => setShowTermsSheet(false)}
+          >
+            <div
+              className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl px-6 pt-3 pb-6 flex flex-col max-h-[85vh] shadow-2xl animate-in slide-in-from-bottom-4 duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-12 h-1 rounded-full bg-zinc-300 mx-auto shrink-0" />
+
+              <h3 className="text-xl font-extrabold text-zinc-950 text-center tracking-tight mt-3 mb-4 shrink-0">
+                Term & Conditions
+              </h3>
+
+              <div className="flex-1 overflow-y-auto space-y-5 pr-1 text-xs sm:text-sm text-zinc-700 leading-relaxed">
+                {(() => {
+                  const eventPerf: TermItem[] = (event.performerTerms || []).map((line, i) => ({
+                    id: `sheet-perf-${i}`,
+                    audienceType: "performer",
+                    content: line,
+                  }));
+                  const eventAud: TermItem[] = (event.audienceTerms || []).map((line, i) => ({
+                    id: `sheet-aud-${i}`,
+                    audienceType: "audience",
+                    content: line,
+                  }));
+                  const perfList = [...eventPerf, ...roleTerms.performer];
+                  const audList = [...eventAud, ...roleTerms.audience];
+
+                  const legacyGuidelines: TermItem[] =
+                    perfList.length === 0 && audList.length === 0 && event.guidelines?.length
+                      ? event.guidelines.map((line, i) => ({
+                          id: `sheet-legacy-${i}`,
+                          audienceType: "performer",
+                          content: line,
+                        }))
+                      : [];
+
+                  return (
+                    <>
+                      {(perfList.length > 0 || legacyGuidelines.length > 0) && (
+                        <div className="space-y-2">
+                          <h4 className="font-bold italic text-zinc-950 text-sm">
+                            For Performers:
+                          </h4>
+                          <ul className="space-y-2 pl-4 list-disc">
+                            {[...perfList, ...legacyGuidelines].map((term) => (
+                              <li key={term.id}>
+                                {term.title ? (
+                                  <>
+                                    <strong className="text-zinc-900">{term.title}: </strong>
+                                    {term.content}
+                                  </>
+                                ) : (
+                                  term.content
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {audList.length > 0 && (
+                        <div className="space-y-2">
+                          <h4 className="font-bold italic text-zinc-950 text-sm">
+                            For Audience:
+                          </h4>
+                          <ul className="space-y-2 pl-4 list-disc">
+                            {audList.map((term) => (
+                              <li key={term.id}>
+                                {term.title ? (
+                                  <>
+                                    <strong className="text-zinc-900">{term.title}: </strong>
+                                    {term.content}
+                                  </>
+                                ) : (
+                                  term.content
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {perfList.length === 0 && audList.length === 0 && legacyGuidelines.length === 0 && (
+                        <p className="text-xs text-zinc-500 text-center py-4">
+                          Standard OnFocus event entry rules and venue guidelines apply.
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowTermsSheet(false)}
+                className="mt-5 w-full h-12 rounded-xl bg-zinc-950 hover:bg-zinc-900 text-white text-sm font-semibold transition-colors shrink-0 cursor-pointer"
+              >
+                Okay, Got it
+              </button>
+            </div>
           </div>
         )}
       </div>

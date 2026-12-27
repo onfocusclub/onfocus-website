@@ -42,8 +42,8 @@ export function Home() {
 
   const cityMatches = searchCity.trim()
     ? citySuggestions.filter((city) =>
-        city.toLowerCase().includes(searchCity.trim().toLowerCase())
-      )
+      city.toLowerCase().includes(searchCity.trim().toLowerCase())
+    )
     : [];
 
   const { data: statsData } = useGetPlatformStats();
@@ -86,9 +86,9 @@ export function Home() {
     <div className="w-full flex flex-col min-h-screen bg-background">
 
       {/* Hero Section */}
-      <section className="relative pt-32 pb-20 md:pt-48 md:pb-32 overflow-hidden bg-background">
-        <div className="container mx-auto px-6 md:px-8 relative z-10">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
+      <section className="relative pt-24 pb-14 sm:pt-28 md:pt-44 md:pb-28 overflow-hidden bg-background">
+        <div className="container mx-auto px-5 sm:px-6 md:px-8 relative z-10">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-16 items-center">
 
             {/* Left: Text + Search */}
             <motion.div
@@ -97,48 +97,50 @@ export function Home() {
               transition={{ duration: 0.6, ease: "easeOut" }}
               className="max-w-2xl"
             >
-              <div className="mb-6">
-                <span className="text-xs font-bold tracking-[0.2em] uppercase text-muted-foreground">
-                  The Discovery Platform for Creative Professionals
-                </span>
+              <div className="mb-5">
+                <h1 className="text-[15px] sm:text-base font-medium tracking-normal text-foreground">
+                  On Focus: Live Events &amp; Talent Management
+                </h1>
               </div>
-              <h1 className="text-5xl md:text-[72px] lg:text-[80px] font-bold tracking-tight leading-[1.05] mb-8 text-foreground">
+              <span className="text-[44px] sm:text-5xl md:text-[72px] lg:text-[80px] font-bold tracking-tight leading-[1.06] mb-6 sm:mb-8 text-foreground">
                 Discover talent.<br />Book experiences.
-              </h1>
-              <p className="text-lg text-muted-foreground mb-10 leading-relaxed max-w-lg">
+              </span>
+              <p className="text-base sm:text-lg text-muted-foreground mb-8 sm:mb-10 leading-relaxed max-w-lg">
                 A trusted platform to discover artists, vendors, and venues for weddings, events, and celebrations.
               </p>
 
-              {/* Search Bar */}
-              <div className="flex flex-col sm:flex-row items-center bg-white rounded-full shadow-sm border border-border p-1.5 mb-10">
-                <div className="flex-1 w-full relative flex items-center px-5 py-3">
+              {/* Search Bar (Rounded card on mobile matching Home Page.png, pill on desktop) */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center bg-white rounded-[28px] sm:rounded-full shadow-[0_2px_16px_-4px_rgba(0,0,0,0.06)] border border-border/80 p-2 sm:p-1.5 mb-7 sm:mb-10">
+                <div className="flex-1 w-full relative flex items-center px-4 sm:px-5 py-3">
                   <Input
                     type="text"
                     placeholder="What are you looking for?"
                     value={searchQuery}
                     onChange={(e) => { setSearchQuery(e.target.value); setShowSuggestions(true); }}
-                    className="border-0 bg-transparent focus-visible:ring-0 p-0 text-base shadow-none h-auto w-full placeholder:text-muted-foreground/70"
+                    onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
+                    className="border-0 bg-transparent focus-visible:ring-0 p-0 text-[15px] sm:text-base shadow-none h-auto w-full placeholder:text-muted-foreground/70"
                   />
                 </div>
                 <div className="hidden sm:block w-px h-8 bg-border"></div>
-                <div className="flex-1 w-full relative flex items-center px-5 py-3 border-t sm:border-t-0">
+                <div className="flex-1 w-full relative flex items-center px-4 sm:px-5 py-3 border-t border-border/70 sm:border-t-0">
                   <Input
                     type="text"
                     placeholder="City or location"
                     value={searchCity}
                     onChange={(e) => { setSearchCity(e.target.value); setShowCitySuggestions(true); }}
-                    className="border-0 bg-transparent focus-visible:ring-0 p-0 text-base shadow-none h-auto w-full placeholder:text-muted-foreground/70"
+                    onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
+                    className="border-0 bg-transparent focus-visible:ring-0 p-0 text-[15px] sm:text-base shadow-none h-auto w-full placeholder:text-muted-foreground/70"
                   />
                   {showCitySuggestions && searchCity && (
-                    <div className="absolute top-full left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-lg mt-2 z-50 overflow-hidden">
+                    <div className="absolute top-full left-0 right-0 bg-white border border-gray-200 rounded-xl shadow-lg mt-2 z-50 overflow-hidden">
                       {cityMatches.map((city) => (
-                        <div key={city} className="px-4 py-2 cursor-pointer hover:bg-gray-100"
+                        <div key={city} className="px-4 py-2 cursor-pointer hover:bg-gray-100 text-sm"
                           onClick={() => { setSearchCity(city); setShowCitySuggestions(false); }}>
                           {city}
                         </div>
                       ))}
                       {cityMatches.length === 0 && (
-                        <div className="px-4 py-2 cursor-pointer hover:bg-gray-100"
+                        <div className="px-4 py-2 cursor-pointer hover:bg-gray-100 text-sm"
                           onClick={() => { setSearchCity(searchCity.trim()); setShowCitySuggestions(false); }}>
                           Use "{searchCity.trim()}"
                         </div>
@@ -146,16 +148,16 @@ export function Home() {
                     </div>
                   )}
                 </div>
-                <Button size="lg" className="w-full sm:w-auto rounded-full font-semibold px-8 h-12 shrink-0" onClick={handleSearch}>
+                <Button size="lg" className="w-full sm:w-auto rounded-full font-semibold px-8 h-12 mt-1 sm:mt-0 shrink-0 shadow-none" onClick={handleSearch}>
                   Search
                 </Button>
               </div>
 
-              <div className="flex items-center gap-4 text-sm font-medium">
-                <Button asChild size="lg" className="rounded-full px-8">
+              <div className="flex items-center gap-3 sm:gap-4 text-sm font-medium">
+                <Button asChild size="lg" className="flex-1 sm:flex-initial rounded-full px-5 sm:px-8 h-11 sm:h-12 text-[13px] sm:text-sm font-semibold shadow-none whitespace-nowrap">
                   <Link href="/explore">Explore Platform</Link>
                 </Button>
-                <Button variant="outline" size="lg" asChild className="rounded-full px-8">
+                <Button variant="outline" size="lg" asChild className="flex-1 sm:flex-initial rounded-full px-5 sm:px-8 h-11 sm:h-12 text-[13px] sm:text-sm font-semibold bg-white border-border text-foreground hover:bg-muted/50 shadow-none whitespace-nowrap">
                   <Link href="/artists">Browse Categories</Link>
                 </Button>
               </div>
@@ -223,27 +225,27 @@ export function Home() {
 
       {/* Stats Strip */}
       <section className="bg-background py-16 border-y border-border/50">
-  <div className="container mx-auto px-6 md:px-8">
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
-      <div className="flex flex-col items-center justify-center">
-        <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">12+</span>
-        <span className="text-sm text-muted-foreground font-medium">Shows & Events</span>
-      </div>
-      <div className="flex flex-col items-center justify-center">
-        <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">3000+</span>
-        <span className="text-sm text-muted-foreground font-medium">Artists & Attendees Impacted</span>
-      </div>
-      <div className="flex flex-col items-center justify-center">
-        <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">1800+</span>
-        <span className="text-sm text-muted-foreground font-medium">Largest Event Attendance</span>
-      </div>
-      <div className="flex flex-col items-center justify-center">
-        <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">98%</span>
-        <span className="text-sm text-muted-foreground font-medium">Satisfaction Rate</span>
-      </div>
-    </div>
-  </div>
-</section>
+        <div className="container mx-auto px-6 md:px-8">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
+            <div className="flex flex-col items-center justify-center">
+              <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">12+</span>
+              <span className="text-sm text-muted-foreground font-medium">Shows & Events</span>
+            </div>
+            <div className="flex flex-col items-center justify-center">
+              <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">3000+</span>
+              <span className="text-sm text-muted-foreground font-medium">Artists & Attendees Impacted</span>
+            </div>
+            <div className="flex flex-col items-center justify-center">
+              <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">1800+</span>
+              <span className="text-sm text-muted-foreground font-medium">Largest Event Attendance</span>
+            </div>
+            <div className="flex flex-col items-center justify-center">
+              <span className="text-[48px] font-bold tracking-tight mb-2 text-foreground">98%</span>
+              <span className="text-sm text-muted-foreground font-medium">Satisfaction Rate</span>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Explore Section */}
       <section className="py-32 bg-background">

@@ -21,6 +21,9 @@ export default defineConfig({
     outDir: path.resolve(__dirname, "dist/public"),
     emptyOutDir: true,
   },
+  ssr: {
+    noExternal: [/@workspace\/.*/],
+  },
   server: {
     port: 5173,
     strictPort: true,

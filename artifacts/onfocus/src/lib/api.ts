@@ -1,5 +1,10 @@
 export function getApiBase(): string {
-  const raw = (import.meta.env.VITE_API_URL || "").trim();
+  const fromVite = (import.meta.env.VITE_API_URL || "").trim();
+  const fromProcess =
+    typeof process !== "undefined" && process.env
+      ? (process.env.VITE_API_URL || process.env.API_URL || "").trim()
+      : "";
+  const raw = typeof window === "undefined" ? fromProcess || fromVite : fromVite || fromProcess;
   if (raw) {
     return raw.replace(/\/+$/, "");
   }

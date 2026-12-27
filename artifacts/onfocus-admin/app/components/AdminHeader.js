@@ -9,7 +9,14 @@ export default function AdminHeader({ adminUser, serverOnline, onLogout }) {
         {/* Left: Brand */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="font-bold text-zinc-950 tracking-tight text-2xl">ONFOCUS</span>
+            <div className="flex items-center gap-2">
+              <img
+                src="/logo.png"
+                alt="OnFocus"
+                className="h-9 w-9 object-contain rounded-full"
+              />
+              <span className="text-2xl font-bold tracking-tight text-zinc-950">OnFocus</span>
+            </div>
             {adminUser?.role === "scanner" ? (
               <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[11px] font-bold uppercase tracking-wider">
                 QR Scanner

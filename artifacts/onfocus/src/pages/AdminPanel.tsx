@@ -110,9 +110,11 @@ export default function AdminPanel() {
 
   // Admin Token state from backend login
   const [adminToken, setAdminToken] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
     return localStorage.getItem("onfocus_admin_token");
   });
   const [adminUser, setAdminUser] = useState<{ email: string; name?: string } | null>(() => {
+    if (typeof window === "undefined") return null;
     try {
       return JSON.parse(localStorage.getItem("onfocus_admin_user") || "null");
     } catch {
