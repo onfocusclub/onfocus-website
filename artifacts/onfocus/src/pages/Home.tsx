@@ -98,13 +98,13 @@ export function Home() {
               className="max-w-2xl"
             >
               <div className="mb-5">
-                <h1 className="text-[15px] sm:text-base font-medium tracking-normal text-foreground">
+                <span className="text-[15px] sm:text-base font-medium tracking-normal text-foreground">
                   On Focus: Live Events &amp; Talent Management
-                </h1>
+                </span>
               </div>
-              <span className="text-[44px] sm:text-5xl md:text-[72px] lg:text-[80px] font-bold tracking-tight leading-[1.06] mb-6 sm:mb-8 text-foreground">
+              <h1 className="text-[44px] sm:text-5xl md:text-[72px] lg:text-[80px] font-bold tracking-tight leading-[1.06] mb-6 sm:mb-8 text-foreground">
                 Discover talent.<br />Book experiences.
-              </span>
+              </h1>
               <p className="text-base sm:text-lg text-muted-foreground mb-8 sm:mb-10 leading-relaxed max-w-lg">
                 A trusted platform to discover artists, vendors, and venues for weddings, events, and celebrations.
               </p>

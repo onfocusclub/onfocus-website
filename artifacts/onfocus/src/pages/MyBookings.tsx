@@ -64,6 +64,9 @@ export type UserBooking = {
   currency: string;
   discountAmount: number;
   couponCode?: string | null;
+  paymentGateway?: string | null;
+  payuTxnid?: string | null;
+  payuMihpayid?: string | null;
   razorpayOrderId?: string | null;
   razorpayPaymentId?: string | null;
   razorpaySignature?: string | null;
@@ -672,7 +675,9 @@ export function MyBookings() {
                       <div>
                         <span className="text-[11px] text-muted-foreground block">Payment Ref</span>
                         <span className="font-mono text-[11px] font-medium text-foreground mt-0.5 block truncate">
-                          {b.razorpayPaymentId || (isPaid && b.amount === 0 ? "FREE-RSVP" : "—")}
+                          {b.payuMihpayid ||
+                            b.razorpayPaymentId ||
+                            (isPaid && b.amount === 0 ? "FREE-RSVP" : "—")}
                         </span>
                       </div>
                     </div>
@@ -930,15 +935,19 @@ export function MyBookings() {
                 </h4>
                 <div className="p-4 rounded-xl border border-border/80 bg-muted/20 space-y-2 font-mono text-[11px]">
                   <div className="flex justify-between gap-2">
-                    <span className="text-muted-foreground">Order ID:</span>
+                    <span className="text-muted-foreground">Transaction / Order ID:</span>
                     <span className="text-foreground font-semibold">
-                      {selectedDetailsBooking.razorpayOrderId || "—"}
+                      {selectedDetailsBooking.payuTxnid ||
+                        selectedDetailsBooking.razorpayOrderId ||
+                        "—"}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">Payment ID:</span>
                     <span className="text-foreground font-semibold">
-                      {selectedDetailsBooking.razorpayPaymentId || "—"}
+                      {selectedDetailsBooking.payuMihpayid ||
+                        selectedDetailsBooking.razorpayPaymentId ||
+                        "—"}
                     </span>
                   </div>
                 </div>

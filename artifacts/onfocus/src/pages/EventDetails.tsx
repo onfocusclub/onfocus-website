@@ -45,19 +45,24 @@ type TermItem = {
   content: string;
 };
 
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (typeof window !== "undefined" && (window as any).Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
+function submitPayuPostForm(actionUrl: string, params: Record<string, string | number | undefined>) {
+  if (typeof document === "undefined") return;
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = actionUrl;
+  form.style.display = "none";
+
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null) continue;
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = key;
+    input.value = String(val);
+    form.appendChild(input);
+  }
+
+  document.body.appendChild(form);
+  form.submit();
 }
 
 export function normalizeEventPayload(data: any): EventItem {
@@ -284,18 +289,109 @@ export function EventDetails() {
   );
 
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    setStep("details");
-    setTicketId(`OF-${Math.floor(100000 + Math.random() * 900000)}`);
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("step");
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const paymentStatus = url.searchParams.get("payment");
+    const returnTicketCode = url.searchParams.get("ticketCode");
+    const returnTxnid = url.searchParams.get("txnid");
+    const returnReason = url.searchParams.get("reason");
+
+    if (paymentStatus === "success" && returnTicketCode) {
+      const API_BASE = getApiBase();
+      setTicketId(returnTicketCode);
+      setStep("ticket");
+      setIsProcessingPayment(false);
+
+      fetch(`${API_BASE}/api/payments/booking/${encodeURIComponent(returnTicketCode)}`)
+        .then((r) => parseSafeJson(r, "Failed to load ticket booking"))
+        .then((data) => {
+          const b = data?.booking;
+          if (!b) return;
+          if (b.customerName) setFullName(b.customerName);
+          if (b.customerPhone) setPhone(b.customerPhone);
+          if (b.customerEmail) setEmail(b.customerEmail);
+          if (b.city) setCity(b.city);
+          if (b.ticketType === "Audience" || b.ticketType === "Performer") {
+            setChosenCategory(b.ticketType);
+          }
+          if (b.performanceType) setPerformanceType(b.performanceType);
+          if (b.companionOption) setCompanionOption(b.companionOption);
+          if (typeof b.audienceCount === "number") setAudienceCount(b.audienceCount);
+          if (b.attendedBefore) setAttendedBefore(b.attendedBefore);
+          if (b.idempotencyKey) setIdempotencyKey(b.idempotencyKey);
+          if (b.couponCode && b.discountAmount > 0) {
+            setCouponCode(b.couponCode);
+            setCouponApplied(true);
+          }
+        })
+        .catch(() => {});
+
+      url.searchParams.delete("payment");
+      url.searchParams.delete("ticketCode");
+      url.searchParams.delete("txnid");
+      url.searchParams.delete("reason");
+      url.searchParams.set("step", "ticket");
       window.history.replaceState(
-        { ...(window.history.state || {}), eventStep: "details" },
+        { ...(window.history.state || {}), eventStep: "ticket" },
         "",
         `${url.pathname}${url.search}${url.hash}`
       );
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
     }
+
+    if (paymentStatus === "failed") {
+      setStep("confirm");
+      setIsProcessingPayment(false);
+      setPaymentError(returnReason || "Payment could not be completed. Please try again.");
+
+      if (returnTxnid) {
+        const API_BASE = getApiBase();
+        fetch(`${API_BASE}/api/payments/booking-by-txnid/${encodeURIComponent(returnTxnid)}`)
+          .then((r) => parseSafeJson(r, "Failed to restore booking"))
+          .then((data) => {
+            const b = data?.booking;
+            if (!b) return;
+            if (b.ticketCode) setTicketId(b.ticketCode);
+            if (b.customerName) setFullName(b.customerName);
+            if (b.customerPhone) setPhone(b.customerPhone);
+            if (b.customerEmail) setEmail(b.customerEmail);
+            if (b.city) setCity(b.city);
+            if (b.ticketType === "Audience" || b.ticketType === "Performer") {
+              setChosenCategory(b.ticketType);
+            }
+            if (b.performanceType) setPerformanceType(b.performanceType);
+            if (b.companionOption) setCompanionOption(b.companionOption);
+            if (typeof b.audienceCount === "number") setAudienceCount(b.audienceCount);
+            if (b.attendedBefore) setAttendedBefore(b.attendedBefore);
+            if (b.idempotencyKey) setIdempotencyKey(b.idempotencyKey);
+          })
+          .catch(() => {});
+      }
+
+      url.searchParams.delete("payment");
+      url.searchParams.delete("ticketCode");
+      url.searchParams.delete("txnid");
+      url.searchParams.delete("reason");
+      url.searchParams.set("step", "confirm");
+      window.history.replaceState(
+        { ...(window.history.state || {}), eventStep: "confirm" },
+        "",
+        `${url.pathname}${url.search}${url.hash}`
+      );
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    setStep("details");
+    setTicketId(`OF-${Math.floor(100000 + Math.random() * 900000)}`);
+    url.searchParams.delete("step");
+    window.history.replaceState(
+      { ...(window.history.state || {}), eventStep: "details" },
+      "",
+      `${url.pathname}${url.search}${url.hash}`
+    );
   }, [params?.id]);
 
   useEffect(() => {
@@ -511,14 +607,9 @@ export function EventDetails() {
     setPaymentError("");
 
     try {
-      const isLoaded = await loadRazorpayScript();
-      if (!isLoaded) {
-        throw new Error("Razorpay checkout failed to load. Please check your internet connection and try again.");
-      }
-
       const API_BASE = getApiBase();
 
-      // 1. Create order with Idempotency Key
+      // 1. Create signed PayU order with Idempotency Key
       const key = idempotencyKey || `OF-IDEMP-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
       if (!idempotencyKey) setIdempotencyKey(key);
 
@@ -546,6 +637,7 @@ export function EventDetails() {
           amount: grandTotal,
           discountAmount,
           couponCode: couponApplied && appliedCouponDetails ? appliedCouponDetails.code : undefined,
+          returnOrigin: typeof window !== "undefined" ? window.location.origin : "",
         }),
       });
 
@@ -555,86 +647,23 @@ export function EventDetails() {
         throw new Error(orderData.error || "Failed to create payment order. Please try again.");
       }
 
-      // Free tickets / RSVP (amount === 0)
+      // Free tickets / RSVP (amount === 0) or idempotent alreadyPaid replay
       if (orderData.isFree || orderData.alreadyPaid) {
         setTicketId(orderData.ticketCode);
+        setIsProcessingPayment(false);
         goToStep("ticket", "replace");
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
 
-      // Paid ticket: launch Razorpay Checkout modal
-      const options = {
-        key: orderData.key,
-        amount: orderData.amount, // in paise
-        currency: orderData.currency || "INR",
-        name: "OnFocus Events",
-        description: `${chosenCategory} Ticket for ${event.title}`,
-        image: event.image || "/logo.png",
-        order_id: orderData.orderId,
-        prefill: {
-          name: fullName,
-          email: email || undefined,
-          contact: phone,
-        },
-        notes: {
-          ticketType: chosenCategory,
-          ticketCode: orderData.ticketCode,
-          idempotencyKey: key,
-        },
-        theme: {
-          color: "#09090b",
-        },
-        handler: async function (response: any) {
-          try {
-            // Verify payment on server
-            const verifyRes = await fetch(`${API_BASE}/api/payments/verify-payment`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Idempotency-Key": key,
-              },
-              body: JSON.stringify({
-                idempotencyKey: key,
-                razorpayOrderId: response.razorpay_order_id,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpaySignature: response.razorpay_signature,
-                bookingId: orderData.bookingId,
-              }),
-            });
+      // Paid ticket: redirect to PayU Hosted Checkout via signed POST form
+      if (!orderData.actionUrl || !orderData.params) {
+        throw new Error("Invalid PayU checkout payload received from server.");
+      }
 
-            const verifyData = await parseSafeJson(verifyRes, "Payment verification failed");
-
-            if (verifyRes.ok && verifyData.success) {
-              setTicketId(verifyData.ticketCode || orderData.ticketCode);
-              goToStep("ticket", "replace");
-              window.scrollTo({ top: 0, behavior: "smooth" });
-            } else {
-              setPaymentError(verifyData.error || "Payment verification failed. Please contact support.");
-            }
-          } catch (err: any) {
-            console.error("Verification error:", err);
-            setPaymentError(err?.message || "Payment verification network error. Please contact support.");
-          } finally {
-            setIsProcessingPayment(false);
-          }
-        },
-        modal: {
-          ondismiss: function () {
-            setIsProcessingPayment(false);
-          },
-        },
-      };
-
-      const rzp = new (window as any).Razorpay(options);
-      rzp.on("payment.failed", function (response: any) {
-        console.error("Payment failed:", response.error);
-        setPaymentError(`Payment failed: ${response.error?.description || "Transaction declined"}`);
-        setIsProcessingPayment(false);
-      });
-      rzp.open();
+      submitPayuPostForm(orderData.actionUrl, orderData.params);
     } catch (err: any) {
-      console.error("Payment error:", err);
+      console.error("PayU initiation error:", err);
       setPaymentError(err?.message || "Payment initiation failed. Please try again.");
       setIsProcessingPayment(false);
     }
@@ -1648,7 +1677,7 @@ export function EventDetails() {
                 ) : grandTotal === 0 ? (
                   <span>Confirm Free RSVP</span>
                 ) : (
-                  <span>Pay ₹{grandTotal} with Razorpay</span>
+                  <span>Pay ₹{grandTotal} with PayU</span>
                 )}
               </Button>
             </div>

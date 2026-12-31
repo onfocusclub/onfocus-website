@@ -20,8 +20,20 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
   const amount = booking.amount ?? 0;
   const discountAmount = booking.discountAmount ?? booking.discount_amount ?? 0;
   const couponCode = booking.couponCode || booking.coupon_code;
-  const razorpayOrderId = booking.razorpayOrderId || booking.razorpay_order_id;
-  const razorpayPaymentId = booking.razorpayPaymentId || booking.razorpay_payment_id;
+  const gatewayOrderOrTxnId =
+    booking.payuTxnid ||
+    booking.payu_txnid ||
+    booking.razorpayOrderId ||
+    booking.razorpay_order_id;
+  const gatewayPaymentId =
+    booking.payuMihpayid ||
+    booking.payu_mihpayid ||
+    booking.razorpayPaymentId ||
+    booking.razorpay_payment_id;
+  const paymentGatewayName =
+    booking.paymentGateway ||
+    booking.payment_gateway ||
+    (booking.razorpayPaymentId || booking.razorpay_payment_id ? "razorpay" : "payu");
   const idempotencyKey = booking.idempotencyKey || booking.idempotency_key;
   const status = booking.status || "created";
   const checkedIn = Boolean(booking.checkedIn ?? booking.checked_in);
@@ -204,19 +216,23 @@ export default function BookingDetailsModal({ isOpen, booking, onClose }) {
             </div>
           </div>
 
-          {/* Razorpay & Transaction Metadata */}
+          {/* PayU & Transaction Metadata */}
           <div>
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2.5">
               3. Payment & Gateway References
             </h3>
             <div className="p-4 rounded-xl border border-zinc-200/80 bg-zinc-50/70 space-y-2 font-mono text-[11px]">
               <div className="flex justify-between gap-2">
-                <span className="text-zinc-500">Razorpay Order ID:</span>
-                <span className="text-zinc-900 font-semibold">{razorpayOrderId || "—"}</span>
+                <span className="text-zinc-500">Gateway:</span>
+                <span className="text-zinc-900 font-semibold uppercase">{paymentGatewayName}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-zinc-500">Razorpay Payment ID:</span>
-                <span className="text-zinc-900 font-semibold">{razorpayPaymentId || "—"}</span>
+                <span className="text-zinc-500">PayU Txn / Order ID:</span>
+                <span className="text-zinc-900 font-semibold">{gatewayOrderOrTxnId || "—"}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-zinc-500">PayU Mihpayid / Payment ID:</span>
+                <span className="text-zinc-900 font-semibold">{gatewayPaymentId || "—"}</span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-zinc-500">Idempotency Key:</span>

@@ -16,6 +16,15 @@ export default defineConfig({
     },
     dedupe: ["react", "react-dom"],
   },
+  optimizeDeps: {
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "wouter",
+      "@tanstack/react-query",
+    ],
+  },
   root: path.resolve(__dirname),
   build: {
     outDir: path.resolve(__dirname, "dist/public"),

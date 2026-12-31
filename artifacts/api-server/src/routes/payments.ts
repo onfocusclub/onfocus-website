@@ -33,6 +33,10 @@ async function ensureEventBookingsTable(): Promise<void> {
         currency TEXT NOT NULL DEFAULT 'INR',
         discount_amount INT NOT NULL DEFAULT 0,
         coupon_code TEXT,
+        payment_gateway TEXT DEFAULT 'payu',
+        payu_txnid TEXT,
+        payu_mihpayid TEXT,
+        payu_hash TEXT,
         razorpay_order_id TEXT,
         razorpay_payment_id TEXT,
         razorpay_signature TEXT,
@@ -48,8 +52,13 @@ async function ensureEventBookingsTable(): Promise<void> {
       ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ;
       ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS checked_in_by TEXT;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS payment_gateway TEXT DEFAULT 'payu';
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS payu_txnid TEXT;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS payu_mihpayid TEXT;
+      ALTER TABLE event_bookings ADD COLUMN IF NOT EXISTS payu_hash TEXT;
       CREATE INDEX IF NOT EXISTS idx_event_bookings_idempotency ON event_bookings(idempotency_key);
       CREATE INDEX IF NOT EXISTS idx_event_bookings_rzp_order ON event_bookings(razorpay_order_id);
+      CREATE INDEX IF NOT EXISTS idx_event_bookings_payu_txnid ON event_bookings(payu_txnid);
     `);
     isTableInitialized = true;
   } catch (err) {
@@ -57,41 +66,240 @@ async function ensureEventBookingsTable(): Promise<void> {
   }
 }
 
-function getRazorpayCredentials() {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+export function getPayuCredentials() {
+  const key = (process.env.PAYU_KEY || process.env.PAYU_MERCHANT_KEY || "").trim();
+  const salt = (process.env.PAYU_SALT || process.env.PAYU_MERCHANT_SALT || "").trim();
+  const envMode = (
+    process.env.PAYU_ENV ||
+    (process.env.PAYU_TEST_MODE === "true" ? "test" : "live")
+  )
+    .trim()
+    .toLowerCase();
+  const isTest = envMode === "test" || envMode === "sandbox";
+  const actionUrl =
+    (process.env.PAYU_BASE_URL || "").trim() ||
+    (isTest ? "https://test.payu.in/_payment" : "https://secure.payu.in/_payment");
 
-  if (!keyId || !keySecret) {
-    throw new Error("Razorpay credentials (RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET) are not configured on the server.");
+  if (!key || !salt) {
+    throw new Error(
+      "PayU credentials (PAYU_KEY, PAYU_SALT) are not configured on the server."
+    );
   }
 
   return {
-    keyId,
-    keySecret,
-    authHeader: `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString("base64")}`,
+    key,
+    salt,
+    isTest,
+    actionUrl,
   };
 }
 
-function verifyRazorpaySignature(
-  orderId: string,
-  paymentId: string,
-  signature: string,
-  secret: string
-): boolean {
-  try {
-    const expectedSignature = crypto
-      .createHmac("sha256", secret)
-      .update(`${orderId}|${paymentId}`)
-      .digest("hex");
+function sanitizePayuField(val: unknown, fallback = "", maxLen = 100): string {
+  const clean = String(val || fallback)
+    .replace(/[|\r\n<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean.slice(0, maxLen) || fallback;
+}
 
-    return crypto.timingSafeEqual(
-      Buffer.from(expectedSignature, "utf-8"),
-      Buffer.from(signature, "utf-8")
-    );
+export function computePayuRequestHash({
+  key,
+  txnid,
+  amount,
+  productinfo,
+  firstname,
+  email,
+  udf1 = "",
+  udf2 = "",
+  udf3 = "",
+  udf4 = "",
+  udf5 = "",
+  salt,
+}: {
+  key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  udf1?: string;
+  udf2?: string;
+  udf3?: string;
+  udf4?: string;
+  udf5?: string;
+  salt: string;
+}): string {
+  // sha512(key|txnid|amount|productinfo|firstname|email|udf1|udf2|udf3|udf4|udf5||||||SALT)
+  const hashString = [
+    key,
+    txnid,
+    amount,
+    productinfo,
+    firstname,
+    email,
+    udf1,
+    udf2,
+    udf3,
+    udf4,
+    udf5,
+    "",
+    "",
+    "",
+    "",
+    "",
+    salt,
+  ].join("|");
+  return crypto.createHash("sha512").update(hashString).digest("hex");
+}
+
+export function verifyPayuResponseHash({
+  key,
+  txnid,
+  amount,
+  productinfo,
+  firstname,
+  email,
+  status,
+  udf1 = "",
+  udf2 = "",
+  udf3 = "",
+  udf4 = "",
+  udf5 = "",
+  additionalCharges = "",
+  salt,
+  receivedHash,
+}: {
+  key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  status: string;
+  udf1?: string;
+  udf2?: string;
+  udf3?: string;
+  udf4?: string;
+  udf5?: string;
+  additionalCharges?: string;
+  salt: string;
+  receivedHash: string;
+}): boolean {
+  try {
+    if (!receivedHash || typeof receivedHash !== "string") return false;
+    const baseParts = [
+      salt,
+      status,
+      "",
+      "",
+      "",
+      "",
+      "",
+      udf5,
+      udf4,
+      udf3,
+      udf2,
+      udf1,
+      email,
+      firstname,
+      productinfo,
+      amount,
+      txnid,
+      key,
+    ];
+    const hashString = additionalCharges
+      ? [additionalCharges, ...baseParts].join("|")
+      : baseParts.join("|");
+
+    const expected = crypto.createHash("sha512").update(hashString).digest("hex").toLowerCase();
+    const actual = receivedHash.trim().toLowerCase();
+
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(expected, "utf-8"), Buffer.from(actual, "utf-8"));
   } catch (err) {
-    console.error("Signature verification error:", err);
+    console.error("PayU hash verification error:", err);
     return false;
   }
+}
+
+function resolveSafeOrigin(rawOrigin: unknown, fallback = "http://localhost:5173"): string {
+  const s = String(rawOrigin || "").trim();
+  if (/^https?:\/\/[^/\s]+$/i.test(s)) {
+    return s.replace(/\/+$/, "");
+  }
+  try {
+    const u = new URL(s);
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      return `${u.protocol}//${u.host}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return fallback.replace(/\/+$/, "");
+}
+
+function buildPayuOrderResponse({
+  booking,
+  txnid,
+  eventId,
+  idempotencyKey,
+  callbackUrl,
+  frontendOrigin,
+}: {
+  booking: EventBooking;
+  txnid: string;
+  eventId: string;
+  idempotencyKey: string;
+  callbackUrl: string;
+  frontendOrigin: string;
+}) {
+  const { key, salt, actionUrl } = getPayuCredentials();
+  const amountStr = Number(booking.amount).toFixed(2);
+  const productinfo = sanitizePayuField(`${booking.eventTitle} (${booking.ticketType})`, "OnFocus Event Ticket", 100);
+  const firstname = sanitizePayuField(booking.customerName, "Guest", 60);
+  const email = sanitizePayuField(booking.customerEmail, "tickets@onfocus.club", 80);
+  const phone = String(booking.customerPhone || "").replace(/[^\d+]/g, "").slice(0, 15);
+  const udf1 = sanitizePayuField(eventId, String(booking.eventId), 80);
+  const udf2 = String(booking.id);
+  const udf3 = sanitizePayuField(booking.ticketCode, "", 40);
+  const udf4 = sanitizePayuField(idempotencyKey, "", 80);
+  const udf5 = sanitizePayuField(frontendOrigin, "http://localhost:5173", 120);
+
+  const hash = computePayuRequestHash({
+    key,
+    txnid,
+    amount: amountStr,
+    productinfo,
+    firstname,
+    email,
+    udf1,
+    udf2,
+    udf3,
+    udf4,
+    udf5,
+    salt,
+  });
+
+  return {
+    actionUrl,
+    params: {
+      key,
+      txnid,
+      amount: amountStr,
+      productinfo,
+      firstname,
+      email,
+      phone,
+      surl: callbackUrl,
+      furl: callbackUrl,
+      udf1,
+      udf2,
+      udf3,
+      udf4,
+      udf5,
+      hash,
+    },
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -172,7 +380,7 @@ router.post("/save-registration", async (req: Request, res: Response): Promise<v
           audienceCount: cleanAudienceCount,
           attendedBefore: attendedBefore ? String(attendedBefore) : null,
           amount: cleanAmount,
-          status: existing.razorpayOrderId ? existing.status : "submitted",
+          status: existing.payuTxnid || existing.razorpayOrderId ? existing.status : "submitted",
           updatedAt: new Date(),
         })
         .where(eq(eventBookingsTable.id, existing.id))
@@ -226,7 +434,7 @@ router.post("/save-registration", async (req: Request, res: Response): Promise<v
 
 // -----------------------------------------------------------------------------
 // POST /api/payments/create-order
-// Creates a Razorpay Order with Idempotency Key support for Performer & Audience Tickets
+// Prepares a signed PayU Hosted Checkout Order with Idempotency Key support
 // -----------------------------------------------------------------------------
 router.post("/create-order", async (req: Request, res: Response): Promise<void> => {
   await ensureEventBookingsTable();
@@ -256,6 +464,7 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       amount, // Total amount in INR
       discountAmount = 0,
       couponCode,
+      returnOrigin,
     } = req.body;
 
     if (!eventId || !eventTitle || !ticketType || !customerName || !customerPhone) {
@@ -264,6 +473,14 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       });
       return;
     }
+
+    const reqProto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
+    const reqHost = String(req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000").split(",")[0].trim();
+    const apiPublicBase = (process.env.API_PUBLIC_URL || `${reqProto}://${reqHost}`).replace(/\/+$/, "");
+    const callbackUrl = `${apiPublicBase}/api/payments/payu-callback`;
+    const frontendOrigin = resolveSafeOrigin(
+      returnOrigin || req.headers.origin || process.env.FRONTEND_URL || "http://localhost:5173"
+    );
 
     let totalAmount = Math.max(0, Number(amount) || 0);
     let verifiedDiscountAmount = Number(discountAmount) || 0;
@@ -293,21 +510,33 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
         return;
       }
 
-      // If order already created in Razorpay and pricing/quantities haven't changed, replay order
+      // If PayU transaction was created within the last 5 seconds (double-click guard) and pricing hasn't changed, replay signed PayU payload
+      const isRecentOrder =
+        existingRecord.updatedAt &&
+        Date.now() - new Date(existingRecord.updatedAt).getTime() < 5000;
       if (
-        existingRecord.razorpayOrderId &&
+        isRecentOrder &&
+        existingRecord.payuTxnid &&
+        existingRecord.status === "created" &&
         existingRecord.amount === totalAmount &&
         (existingRecord.couponCode || null) === verifiedCouponCode &&
         existingRecord.audienceCount === Number(audienceCount)
       ) {
-        const { keyId } = getRazorpayCredentials();
+        const payuPayload = buildPayuOrderResponse({
+          booking: existingRecord,
+          txnid: existingRecord.payuTxnid,
+          eventId: String(eventId),
+          idempotencyKey,
+          callbackUrl,
+          frontendOrigin,
+        });
         res.status(200).json({
           success: true,
+          gateway: "payu",
           idempotentReplay: true,
-          orderId: existingRecord.razorpayOrderId,
-          amount: existingRecord.amount * 100, // paise
-          currency: existingRecord.currency,
-          key: keyId,
+          txnid: existingRecord.payuTxnid,
+          actionUrl: payuPayload.actionUrl,
+          params: payuPayload.params,
           ticketCode: existingRecord.ticketCode,
           bookingId: existingRecord.id,
         });
@@ -339,22 +568,34 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       verifiedDiscountAmount = couponCheck.discountAmount;
       totalAmount = couponCheck.finalTotal;
 
-      // Re-check replay after coupon discount calculation in case amount matches
+      // Re-check double-click replay after coupon discount calculation in case amount matches
+      const isRecentCouponOrder =
+        existingRecord?.updatedAt &&
+        Date.now() - new Date(existingRecord.updatedAt).getTime() < 5000;
       if (
+        isRecentCouponOrder &&
         existingRecord &&
-        existingRecord.razorpayOrderId &&
+        existingRecord.payuTxnid &&
+        existingRecord.status === "created" &&
         existingRecord.amount === totalAmount &&
         (existingRecord.couponCode || null) === verifiedCouponCode &&
         existingRecord.audienceCount === Number(audienceCount)
       ) {
-        const { keyId } = getRazorpayCredentials();
+        const payuPayload = buildPayuOrderResponse({
+          booking: existingRecord,
+          txnid: existingRecord.payuTxnid,
+          eventId: String(eventId),
+          idempotencyKey,
+          callbackUrl,
+          frontendOrigin,
+        });
         res.status(200).json({
           success: true,
+          gateway: "payu",
           idempotentReplay: true,
-          orderId: existingRecord.razorpayOrderId,
-          amount: existingRecord.amount * 100,
-          currency: existingRecord.currency,
-          key: keyId,
+          txnid: existingRecord.payuTxnid,
+          actionUrl: payuPayload.actionUrl,
+          params: payuPayload.params,
           ticketCode: existingRecord.ticketCode,
           bookingId: existingRecord.id,
         });
@@ -386,6 +627,7 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
             amount: 0,
             discountAmount: verifiedDiscountAmount,
             couponCode: verifiedCouponCode,
+            paymentGateway: "free",
             status: "paid",
             updatedAt: new Date(),
           })
@@ -413,6 +655,7 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
             currency: "INR",
             discountAmount: verifiedDiscountAmount,
             couponCode: verifiedCouponCode,
+            paymentGateway: "free",
             status: "paid", // Instantly confirmed for free entry
             ticketCode,
           })
@@ -433,46 +676,10 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // 3. Paid Ticket: Call Razorpay API to create Order
-    const { keyId, authHeader } = getRazorpayCredentials();
-    const amountInPaise = Math.round(totalAmount * 100);
-    const rzpIdempotencyHeader = existingRecord?.razorpayOrderId
-      ? `${idempotencyKey}-${amountInPaise}`
-      : idempotencyKey;
+    // 3. Paid Ticket: Save/Update Booking and Sign PayU Hosted Checkout Parameters
+    // Ensure PayU txnid is <= 25 chars and fresh if previous attempt failed or amount changed
+    const cleanTxnid = `OFP${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(3).toString("hex").toUpperCase()}`.slice(0, 24);
 
-    const rzpResponse = await fetch("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: authHeader,
-        "X-Razorpay-Idempotency-Key": rzpIdempotencyHeader,
-      },
-      body: JSON.stringify({
-        amount: amountInPaise,
-        currency: "INR",
-        receipt: ticketCode,
-        notes: {
-          eventId: String(eventId),
-          eventTitle: String(eventTitle).substring(0, 40),
-          ticketType,
-          customerName,
-          customerPhone,
-        },
-      }),
-    });
-
-    if (!rzpResponse.ok) {
-      const errorData = (await rzpResponse.json().catch(() => ({}))) as any;
-      console.error("Razorpay order creation failed:", errorData);
-      res.status(rzpResponse.status).json({
-        error: errorData?.error?.description || "Failed to create Razorpay payment order. Please try again.",
-      });
-      return;
-    }
-
-    const rzpOrder: any = await rzpResponse.json();
-
-    // 4. Save or Update Booking record with created Razorpay order
     let booking: EventBooking;
     if (existingRecord) {
       const [updated] = await db
@@ -493,7 +700,8 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
           amount: totalAmount,
           discountAmount: verifiedDiscountAmount,
           couponCode: verifiedCouponCode,
-          razorpayOrderId: rzpOrder.id,
+          paymentGateway: "payu",
+          payuTxnid: cleanTxnid,
           status: "created",
           updatedAt: new Date(),
         })
@@ -521,7 +729,8 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
           currency: "INR",
           discountAmount: verifiedDiscountAmount,
           couponCode: verifiedCouponCode,
-          razorpayOrderId: rzpOrder.id,
+          paymentGateway: "payu",
+          payuTxnid: cleanTxnid,
           status: "created",
           ticketCode,
         })
@@ -529,58 +738,244 @@ router.post("/create-order", async (req: Request, res: Response): Promise<void> 
       booking = inserted;
     }
 
+    const payuPayload = buildPayuOrderResponse({
+      booking,
+      txnid: cleanTxnid,
+      eventId: String(eventId),
+      idempotencyKey,
+      callbackUrl,
+      frontendOrigin,
+    });
+
+    await db
+      .update(eventBookingsTable)
+      .set({ payuHash: payuPayload.params.hash, updatedAt: new Date() })
+      .where(eq(eventBookingsTable.id, booking.id));
+
     res.status(200).json({
       success: true,
-      orderId: rzpOrder.id,
-      amount: rzpOrder.amount, // in paise
-      currency: rzpOrder.currency,
-      key: keyId,
+      gateway: "payu",
+      txnid: cleanTxnid,
+      actionUrl: payuPayload.actionUrl,
+      params: payuPayload.params,
       ticketCode,
       bookingId: booking.id,
     });
   } catch (err: any) {
-    console.error("Payment create-order error:", err);
+    console.error("PayU create-order error:", err);
     res.status(500).json({ error: err?.message || "Internal server error during order creation." });
   }
 });
 
 // -----------------------------------------------------------------------------
+// POST /api/payments/payu-callback (surl & furl)
+// Receives PayU form POST callback, verifies SHA-512 reverse hash, and redirects to frontend
+// -----------------------------------------------------------------------------
+async function handlePayuCallback(req: Request, res: Response): Promise<void> {
+  await ensureEventBookingsTable();
+
+  const body = req.method === "GET" ? req.query : req.body || {};
+  const status = String(body.status || "").trim();
+  const txnid = String(body.txnid || "").trim();
+  const mihpayid = String(body.mihpayid || "").trim();
+  const receivedHash = String(body.hash || "").trim();
+  const amount = String(body.amount || "").trim();
+  const productinfo = String(body.productinfo || "").trim();
+  const firstname = String(body.firstname || "").trim();
+  const email = String(body.email || "").trim();
+  const udf1 = String(body.udf1 || "").trim();
+  const udf2 = String(body.udf2 || "").trim();
+  const udf3 = String(body.udf3 || "").trim();
+  const udf4 = String(body.udf4 || "").trim();
+  const udf5 = String(body.udf5 || "").trim();
+  const additionalCharges = String(body.additionalCharges || body.additional_charges || "").trim();
+  const failureReason = String(
+    body.error_Message || body.field9 || body.error || "Payment could not be completed."
+  ).trim();
+
+  const frontendOrigin = resolveSafeOrigin(
+    udf5 || process.env.FRONTEND_URL || "http://localhost:5173"
+  );
+
+  try {
+    let booking: EventBooking | undefined;
+    if (txnid) {
+      const rows = await db
+        .select()
+        .from(eventBookingsTable)
+        .where(eq(eventBookingsTable.payuTxnid, txnid))
+        .limit(1);
+      booking = rows[0];
+    }
+    if (!booking && udf2 && Number.isInteger(Number(udf2))) {
+      const rows = await db
+        .select()
+        .from(eventBookingsTable)
+        .where(eq(eventBookingsTable.id, Number(udf2)))
+        .limit(1);
+      booking = rows[0];
+    }
+
+    const eventPathId = udf1 || booking?.eventId || "";
+    const eventBaseUrl = eventPathId
+      ? `${frontendOrigin}/event/${encodeURIComponent(eventPathId)}`
+      : `${frontendOrigin}/bookings`;
+
+    if (!booking) {
+      res.redirect(
+        302,
+        `${eventBaseUrl}?payment=failed&reason=${encodeURIComponent("Booking record not found for this PayU transaction.")}`
+      );
+      return;
+    }
+
+    const { key, salt } = getPayuCredentials();
+    const isHashValid = verifyPayuResponseHash({
+      key: String(body.key || key).trim(),
+      txnid,
+      amount,
+      productinfo,
+      firstname,
+      email,
+      status,
+      udf1,
+      udf2,
+      udf3,
+      udf4,
+      udf5,
+      additionalCharges,
+      salt,
+      receivedHash,
+    });
+
+    const amountMatches = Math.abs(Number(amount) - Number(booking.amount)) < 0.01;
+    const isSuccess = status.toLowerCase() === "success";
+
+    if (!isHashValid || !amountMatches || !isSuccess) {
+      if (booking.status !== "paid") {
+        await db
+          .update(eventBookingsTable)
+          .set({
+            status: "failed",
+            payuMihpayid: mihpayid || booking.payuMihpayid || null,
+            payuHash: receivedHash || booking.payuHash || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(eventBookingsTable.id, booking.id));
+      }
+
+      const reason = !isHashValid
+        ? "Payment verification failed: Invalid PayU security hash."
+        : !amountMatches
+          ? "Payment verification failed: Amount mismatch."
+          : failureReason || "Transaction was declined or cancelled.";
+
+      res.redirect(
+        302,
+        `${eventBaseUrl}?payment=failed&reason=${encodeURIComponent(reason)}&txnid=${encodeURIComponent(txnid)}`
+      );
+      return;
+    }
+
+    // Idempotent check: if already marked paid, redirect straight to ticket
+    if (booking.status === "paid") {
+      res.redirect(
+        302,
+        `${eventBaseUrl}?payment=success&ticketCode=${encodeURIComponent(booking.ticketCode)}&txnid=${encodeURIComponent(txnid)}`
+      );
+      return;
+    }
+
+    const [updatedBooking] = await db
+      .update(eventBookingsTable)
+      .set({
+        status: "paid",
+        paymentGateway: "payu",
+        payuTxnid: txnid || booking.payuTxnid,
+        payuMihpayid: mihpayid || null,
+        payuHash: receivedHash,
+        updatedAt: new Date(),
+      })
+      .where(eq(eventBookingsTable.id, booking.id))
+      .returning();
+
+    if (updatedBooking.couponCode) {
+      await incrementCouponUsage(updatedBooking.couponCode);
+    }
+
+    res.redirect(
+      302,
+      `${eventBaseUrl}?payment=success&ticketCode=${encodeURIComponent(updatedBooking.ticketCode)}&txnid=${encodeURIComponent(txnid)}`
+    );
+  } catch (err: any) {
+    console.error("PayU callback error:", err);
+    const fallbackUrl = udf1
+      ? `${frontendOrigin}/event/${encodeURIComponent(udf1)}`
+      : `${frontendOrigin}/bookings`;
+    res.redirect(
+      302,
+      `${fallbackUrl}?payment=failed&reason=${encodeURIComponent(err?.message || "Payment callback error.")}`
+    );
+  }
+}
+
+router.post("/payu-callback", handlePayuCallback);
+router.get("/payu-callback", handlePayuCallback);
+
+// -----------------------------------------------------------------------------
 // POST /api/payments/verify-payment
-// Verifies Razorpay HMAC SHA256 Signature and marks ticket as paid
+// Verifies PayU reverse SHA-512 hash and marks ticket as paid (API / programmatic support)
 // -----------------------------------------------------------------------------
 router.post("/verify-payment", async (req: Request, res: Response): Promise<void> => {
   await ensureEventBookingsTable();
 
   try {
-    const { razorpayOrderId, razorpayPaymentId, razorpaySignature, idempotencyKey, bookingId } = req.body;
+    const {
+      txnid,
+      mihpayid,
+      hash,
+      status = "success",
+      amount,
+      productinfo = "",
+      firstname = "",
+      email = "",
+      udf1 = "",
+      udf2 = "",
+      udf3 = "",
+      udf4 = "",
+      udf5 = "",
+      additionalCharges = "",
+      idempotencyKey,
+      bookingId,
+    } = req.body;
 
-    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    if (!txnid || !hash) {
       res.status(400).json({
-        error: "Missing payment verification parameters: razorpayOrderId, razorpayPaymentId, and razorpaySignature are required.",
+        error: "Missing PayU verification parameters: txnid and hash are required.",
       });
       return;
     }
 
-    // 1. Look up booking
-    let bookingQuery = db.select().from(eventBookingsTable);
-    if (bookingId) {
-      bookingQuery.where(eq(eventBookingsTable.id, Number(bookingId)));
-    } else if (razorpayOrderId) {
-      bookingQuery.where(eq(eventBookingsTable.razorpayOrderId, razorpayOrderId));
-    } else if (idempotencyKey) {
-      bookingQuery.where(eq(eventBookingsTable.idempotencyKey, idempotencyKey));
-    }
+    const bookings = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(
+        bookingId
+          ? eq(eventBookingsTable.id, Number(bookingId))
+          : txnid
+            ? eq(eventBookingsTable.payuTxnid, String(txnid))
+            : eq(eventBookingsTable.idempotencyKey, String(idempotencyKey || ""))
+      )
+      .limit(1);
 
-    const bookings = await bookingQuery.limit(1);
     if (bookings.length === 0) {
-      res.status(404).json({ error: "Booking record not found for this order." });
+      res.status(404).json({ error: "Booking record not found for this transaction." });
       return;
     }
 
     const booking = bookings[0];
 
-    // Idempotent verification check: if already marked paid, return success immediately
-    if (booking.status === "paid" && booking.razorpayPaymentId === razorpayPaymentId) {
+    if (booking.status === "paid" && (!mihpayid || booking.payuMihpayid === mihpayid)) {
       res.status(200).json({
         success: true,
         verified: true,
@@ -591,29 +986,44 @@ router.post("/verify-payment", async (req: Request, res: Response): Promise<void
       return;
     }
 
-    // 2. Cryptographic Signature Verification
-    const { keySecret } = getRazorpayCredentials();
-    const isValid = verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature, keySecret);
+    const { key, salt } = getPayuCredentials();
+    const isValid = verifyPayuResponseHash({
+      key,
+      txnid: String(txnid),
+      amount: String(amount ?? Number(booking.amount).toFixed(2)),
+      productinfo: String(productinfo),
+      firstname: String(firstname),
+      email: String(email),
+      status: String(status),
+      udf1: String(udf1),
+      udf2: String(udf2),
+      udf3: String(udf3),
+      udf4: String(udf4),
+      udf5: String(udf5),
+      additionalCharges: String(additionalCharges || ""),
+      salt,
+      receivedHash: String(hash),
+    });
 
-    if (!isValid) {
+    if (!isValid || String(status).toLowerCase() !== "success") {
       await db
         .update(eventBookingsTable)
         .set({ status: "failed", updatedAt: new Date() })
         .where(eq(eventBookingsTable.id, booking.id));
 
       res.status(400).json({
-        error: "Payment verification failed: Invalid cryptographic signature.",
+        error: "Payment verification failed: Invalid PayU security hash or non-success status.",
       });
       return;
     }
 
-    // 3. Mark Booking as Paid
     const [updatedBooking] = await db
       .update(eventBookingsTable)
       .set({
         status: "paid",
-        razorpayPaymentId,
-        razorpaySignature,
+        paymentGateway: "payu",
+        payuMihpayid: mihpayid ? String(mihpayid) : null,
+        payuHash: String(hash),
         updatedAt: new Date(),
       })
       .where(eq(eventBookingsTable.id, booking.id))
@@ -630,8 +1040,38 @@ router.post("/verify-payment", async (req: Request, res: Response): Promise<void
       booking: updatedBooking,
     });
   } catch (err: any) {
-    console.error("Payment verification error:", err);
+    console.error("PayU payment verification error:", err);
     res.status(500).json({ error: err?.message || "Internal server error during payment verification." });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GET /api/payments/booking-by-txnid/:txnid
+// Fetch ticket booking details by PayU transaction ID (used when returning from PayU)
+// -----------------------------------------------------------------------------
+router.get("/booking-by-txnid/:txnid", async (req: Request, res: Response): Promise<void> => {
+  await ensureEventBookingsTable();
+
+  try {
+    const txnid = String(req.params.txnid || "").trim();
+    if (!txnid) {
+      res.status(400).json({ error: "Transaction ID is required." });
+      return;
+    }
+    const bookings = await db
+      .select()
+      .from(eventBookingsTable)
+      .where(eq(eventBookingsTable.payuTxnid, txnid))
+      .limit(1);
+
+    if (bookings.length === 0) {
+      res.status(404).json({ error: "Booking not found for this transaction ID." });
+      return;
+    }
+
+    res.status(200).json({ success: true, booking: bookings[0] });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Failed to fetch booking by transaction ID." });
   }
 });
 
@@ -864,6 +1304,8 @@ router.get("/bookings", async (req: Request, res: Response): Promise<void> => {
           b.eventTitle,
           b.performanceType,
           b.couponCode,
+          b.payuMihpayid,
+          b.payuTxnid,
           b.razorpayPaymentId,
           b.razorpayOrderId,
         ]
