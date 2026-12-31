@@ -12,8 +12,12 @@ export function Footer() {
             <p className="text-muted-foreground text-sm leading-relaxed max-w-xs">
               A trusted creative directory where event organizers, couples, and brands discover verified artists, vendors, and venues.
             </p>
+            <span>Raj Kumar Yadav</span>
+            <p className="text-muted-foreground text-sm leading-relaxed max-w-xs">
+              SUDARSHAN YADAV WARD NO 24 NEW SAINIK COLONY, SINGARA BHATTAGAON NEAR NEW WATER TANK, BHAGWANTPURA BHAGWANTPURA JHANSI UTTAR PRADESH, 284127
+            </p>
           </div>
-          
+
           <div>
             <h3 className="font-semibold text-sm tracking-wider uppercase text-foreground mb-6">Directory</h3>
             <ul className="space-y-4">
@@ -24,7 +28,7 @@ export function Footer() {
               <li><Link href="/explore" className="text-muted-foreground hover:text-foreground transition-colors text-sm" data-testid="link-footer-explore">Explore All</Link></li>
             </ul>
           </div>
-          
+
           <div>
             <h3 className="font-semibold text-sm tracking-wider uppercase text-foreground mb-6">Company</h3>
             <ul className="space-y-4">
@@ -33,7 +37,7 @@ export function Footer() {
               <li><Link href="/join" className="text-muted-foreground hover:text-foreground transition-colors text-sm" data-testid="link-footer-join">Join as Partner</Link></li>
             </ul>
           </div>
-          
+
           <div>
             <h3 className="font-semibold text-sm tracking-wider uppercase text-foreground mb-6">Legal</h3>
             <ul className="space-y-4">
@@ -42,7 +46,7 @@ export function Footer() {
             </ul>
           </div>
         </div>
-        
+
         <div className="border-t border-border mt-16 pt-8 flex flex-col md:flex-row items-center justify-between gap-4">
           <p className="text-muted-foreground text-sm" data-testid="text-footer-copyright">
             © {new Date().getFullYear()} OnFocus. All rights reserved.

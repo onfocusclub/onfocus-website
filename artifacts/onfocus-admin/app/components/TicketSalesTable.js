@@ -65,6 +65,8 @@ export default function TicketSalesTable({
         b.eventTitle || b.event_title,
         b.performanceType || b.performance_type,
         b.couponCode || b.coupon_code,
+        b.payuMihpayid || b.payu_mihpayid,
+        b.payuTxnid || b.payu_txnid,
         b.razorpayPaymentId || b.razorpay_payment_id,
       ]
         .filter(Boolean)
@@ -120,8 +122,8 @@ export default function TicketSalesTable({
       "Discount (INR)",
       "Amount Paid (INR)",
       "Payment Status",
-      "Razorpay Order ID",
-      "Razorpay Payment ID",
+      "PayU Txn / Order ID",
+      "PayU Mihpayid / Payment ID",
       "Booked At",
     ];
 
@@ -142,8 +144,8 @@ export default function TicketSalesTable({
       b.discountAmount ?? b.discount_amount ?? 0,
       b.amount ?? 0,
       b.status || "",
-      b.razorpayOrderId || b.razorpay_order_id || "",
-      b.razorpayPaymentId || b.razorpay_payment_id || "",
+      b.payuTxnid || b.payu_txnid || b.razorpayOrderId || b.razorpay_order_id || "",
+      b.payuMihpayid || b.payu_mihpayid || b.razorpayPaymentId || b.razorpay_payment_id || "",
       formatDate(b.createdAt || b.created_at),
     ]);
 
